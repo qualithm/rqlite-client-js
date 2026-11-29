@@ -129,6 +129,7 @@
       "Bash(dx deps)",
       "Bash(dx describe)",
       "Bash(dx example)",
+      "Bash(dx factory)",
       "Bash(dx env)",
       "Bash(dx env-parity)",
       "Bash(dx git)",
