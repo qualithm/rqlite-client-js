@@ -120,7 +120,26 @@ jobs:
             "https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           echo "$GITLEAKS_SHA256  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
-      # gitleaks loads a committed .gitleaks.toml on its own, so its allowlist is
+      # A secret Qualithm issues has one shape, so one rule finds any of them. It
+      # extends the repo's .gitleaks.toml, keeping its allowlist, or gitleaks'
+      # default rules where the repo has none. It matches a full-length body
+      # only, so short test fixtures in the same shape don't fire.
+      - name: Add the Qualithm secret rule
+        run: |
+          if [ -f .gitleaks.toml ]; then
+            printf '[extend]\npath = "%s/.gitleaks.toml"\n' "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/gitleaks.toml"
+          else
+            printf '[extend]\nuseDefault = true\n' > "$RUNNER_TEMP/gitleaks.toml"
+          fi
+          cat >> "$RUNNER_TEMP/gitleaks.toml" <<'RULE'
+
+          [[rules]]
+          id = "qualithm-secret"
+          description = "A secret Qualithm issued"
+          regex = '''\bqm_[a-z]{3}_(?:[a-z0-9]+_)?(?:[0-9a-f]{24}\.)?[0-9a-f]{72}\b'''
+          keywords = ["qm_"]
+          RULE
+      # The config above extends a committed .gitleaks.toml, so its allowlist is
       # the only exemption. --verbose lists each finding's rule, file, line and
       # commit for triage, --redact masks the secret in it, and no report file is
       # written or uploaded.
@@ -128,7 +147,7 @@ jobs:
         id: scan
         continue-on-error: true
         run: |
-          "$RUNNER_TEMP/gitleaks" git --redact --verbose --exit-code 1 --no-banner --log-opts=--all .
+          "$RUNNER_TEMP/gitleaks" git --config "$RUNNER_TEMP/gitleaks.toml" --redact --verbose --exit-code 1 --no-banner --log-opts=--all .
       - name: Report failure
         if: steps.scan.outcome == 'failure'
         uses: ./.github/actions/report-scan-failure
