@@ -121,13 +121,15 @@ jobs:
           echo "$GITLEAKS_SHA256  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
       # A secret Qualithm issues has one shape, so one rule finds any of them. It
-      # extends the repo's .gitleaks.toml, keeping its allowlist, or gitleaks'
-      # default rules where the repo has none. It matches a full-length body
-      # only, so short test fixtures in the same shape don't fire.
+      # is appended to a copy of the repo's .gitleaks.toml, or to gitleaks'
+      # default rules where the repo has none. Copying, not extending, keeps the
+      # repo's allowlists: gitleaks drops them when that file is the extended
+      # one. It matches a full-length body only, so short test fixtures in the
+      # same shape don't fire.
       - name: Add the Qualithm secret rule
         run: |
           if [ -f .gitleaks.toml ]; then
-            printf '[extend]\npath = "%s/.gitleaks.toml"\n' "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/gitleaks.toml"
+            cp .gitleaks.toml "$RUNNER_TEMP/gitleaks.toml"
           else
             printf '[extend]\nuseDefault = true\n' > "$RUNNER_TEMP/gitleaks.toml"
           fi
@@ -139,7 +141,7 @@ jobs:
           regex = '''\bqm_[a-z]{3}_(?:[a-z0-9]+_)?(?:[0-9a-f]{24}\.)?[0-9a-f]{72}\b'''
           keywords = ["qm_"]
           RULE
-      # The config above extends a committed .gitleaks.toml, so its allowlist is
+      # The config above copies a committed .gitleaks.toml, so its allowlist is
       # the only exemption. --verbose lists each finding's rule, file, line and
       # commit for triage, --redact masks the secret in it, and no report file is
       # written or uploaded.
