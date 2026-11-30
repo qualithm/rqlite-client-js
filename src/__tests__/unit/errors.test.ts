@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest"
 
-import { AuthenticationError, ConnectionError, QueryError, RqliteError } from "../../errors"
+import {
+  AuthenticationError,
+  ConfigError,
+  ConnectionError,
+  QueryError,
+  RqliteError
+} from "../../errors"
 
 describe("RqliteError", () => {
   it("creates an error with a message", () => {
@@ -133,6 +139,28 @@ describe("AuthenticationError", () => {
 
     it("returns false for base RqliteError", () => {
       expect(AuthenticationError.isError(new RqliteError("x"))).toBe(false)
+    })
+  })
+})
+
+describe("ConfigError", () => {
+  it("creates an error with a message", () => {
+    const error = new ConfigError("bad seed")
+    expect(error.message).toBe("bad seed")
+    expect(error.name).toBe("ConfigError")
+    expect(error.tag).toBe("ConfigError")
+    expect(error).toBeInstanceOf(RqliteError)
+  })
+
+  describe("isError", () => {
+    it("returns true for ConfigError", () => {
+      expect(ConfigError.isError(new ConfigError("x"))).toBe(true)
+      expect(RqliteError.isError(new ConfigError("x"))).toBe(true)
+    })
+
+    it("returns false for other RqliteError subclasses", () => {
+      expect(ConfigError.isError(new ConnectionError("x"))).toBe(false)
+      expect(ConfigError.isError(new RqliteError("x"))).toBe(false)
     })
   })
 })

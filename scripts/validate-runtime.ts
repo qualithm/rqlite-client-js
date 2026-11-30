@@ -28,6 +28,7 @@ import {
   ConnectionError,
   QueryError,
   AuthenticationError,
+  ConfigError,
 } from "${importPath}";
 
 let passed = 0;
@@ -53,6 +54,7 @@ assert(typeof RqliteError === "function", "RqliteError is a function");
 assert(typeof ConnectionError === "function", "ConnectionError is a function");
 assert(typeof QueryError === "function", "QueryError is a function");
 assert(typeof AuthenticationError === "function", "AuthenticationError is a function");
+assert(typeof ConfigError === "function", "ConfigError is a function");
 
 // Test Result helpers
 const okResult = ok(42);
@@ -91,6 +93,9 @@ try {
 
   const authErr = new AuthenticationError("test auth error");
   assert(AuthenticationError.isError(authErr), "AuthenticationError.isError works");
+
+  const configErr = new ConfigError("test config error");
+  assert(ConfigError.isError(configErr), "ConfigError.isError works");
 } catch (error) {
   failed++;
   console.error("FAIL: error hierarchy threw:", error);

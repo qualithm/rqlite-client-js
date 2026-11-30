@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { RqliteClient } from "../../client"
-import { ConnectionError } from "../../errors"
+import { ConfigError, ConnectionError } from "../../errors"
 import { isErr, isOk } from "../../result"
 
 // =============================================================================
@@ -494,6 +494,228 @@ describe("Cluster Discovery", () => {
       if (!result.ok) {
         expect(ConnectionError.isError(result.error)).toBe(true)
       }
+    })
+  })
+
+  // ---------------------------------------------------------------------------
+  // tls: true refuses plaintext peers
+  // ---------------------------------------------------------------------------
+
+  describe("tls scheme enforcement", () => {
+    const mixedNodes = {
+      "1": {
+        id: "1",
+        api_addr: "https://localhost:4001",
+        addr: "localhost:4002",
+        leader: true,
+        reachable: true
+      },
+      "2": {
+        id: "2",
+        api_addr: "https://localhost:4003",
+        addr: "localhost:4004",
+        leader: false,
+        reachable: true
+      },
+      "3": {
+        id: "3",
+        api_addr: "http://attacker.example:4001",
+        addr: "attacker.example:4002",
+        leader: false,
+        reachable: true
+      }
+    }
+
+    it("throws a ConfigError naming an http:// seed on a tls client", () => {
+      let thrown: unknown
+      try {
+        new RqliteClient({
+          host: "localhost:4001",
+          hosts: ["localhost:4003", "http://seed:4001"],
+          tls: true,
+          clusterDiscovery: false
+        })
+      } catch (error) {
+        thrown = error
+      }
+
+      expect(ConfigError.isError(thrown)).toBe(true)
+      expect((thrown as Error).message).toContain("http://seed:4001")
+    })
+
+    it("accepts bare and https:// seeds on a tls client", async () => {
+      const fetchMock = vi
+        .fn()
+        .mockImplementationOnce(networkError)
+        .mockImplementationOnce(networkError)
+        .mockResolvedValueOnce(createMockResponse(successResponse()))
+      vi.stubGlobal("fetch", fetchMock)
+
+      const client = new RqliteClient({
+        host: "localhost:4001",
+        hosts: ["localhost:4003", "https://localhost:4005"],
+        tls: true,
+        clusterDiscovery: false,
+        maxRetries: 2,
+        retryBaseDelay: 0
+      })
+
+      const result = await client.execute("INSERT INTO foo VALUES(1)")
+
+      expect(isOk(result)).toBe(true)
+      expect(fetchMock.mock.calls.map((call) => call[0] as string)).toEqual([
+        "https://localhost:4001/db/execute",
+        "https://localhost:4003/db/execute",
+        "https://localhost:4005/db/execute"
+      ])
+    })
+
+    it("skips an http:// discovered peer and never fails over to it", async () => {
+      const logger = { warn: vi.fn() }
+      const fetchMock = vi
+        .fn()
+        // First execute succeeds and triggers discovery
+        .mockResolvedValueOnce(createMockResponse(successResponse()))
+        .mockResolvedValueOnce(createMockResponse({ ok: true, status: 200, data: mixedNodes }))
+        // Every later request fails, so failover walks the whole peer list
+        .mockImplementation(networkError)
+      vi.stubGlobal("fetch", fetchMock)
+
+      const client = new RqliteClient({
+        host: "localhost:4001",
+        tls: true,
+        maxRetries: 5,
+        retryBaseDelay: 0,
+        auth: { username: "admin", password: "secret" },
+        logger
+      })
+
+      await client.execute("INSERT INTO foo VALUES(1)")
+      await vi.runAllTimersAsync()
+
+      const result = await client.execute("INSERT INTO foo VALUES(2)")
+      expect(isErr(result)).toBe(true)
+
+      const urls = fetchMock.mock.calls.map((call) => call[0] as string)
+      for (const url of urls) {
+        expect(url.startsWith("https:")).toBe(true)
+      }
+      // Failover reached the https peer, so the list was refreshed with it.
+      expect(urls.slice(2)).toContain("https://localhost:4003/db/execute")
+      // The primary stays first.
+      expect(urls[2]).toBe("https://localhost:4001/db/execute")
+      expect(logger.warn).toHaveBeenCalledTimes(1)
+      expect(logger.warn).toHaveBeenCalledWith("peer_skipped_insecure_scheme", {
+        peers: ["http://attacker.example:4001"]
+      })
+    })
+
+    it("logs every skipped peer in a single warning", async () => {
+      const logger = { warn: vi.fn() }
+      const nodes = {
+        ...mixedNodes,
+        "4": {
+          id: "4",
+          api_addr: "http://localhost:4009",
+          addr: "localhost:4010",
+          leader: false,
+          reachable: true
+        }
+      }
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(createMockResponse(successResponse()))
+        .mockResolvedValueOnce(createMockResponse({ ok: true, status: 200, data: nodes }))
+      vi.stubGlobal("fetch", fetchMock)
+
+      const client = new RqliteClient({ host: "localhost:4001", tls: true, logger })
+
+      await client.execute("INSERT INTO foo VALUES(1)")
+      await vi.runAllTimersAsync()
+
+      expect(logger.warn).toHaveBeenCalledTimes(1)
+      expect(logger.warn).toHaveBeenCalledWith("peer_skipped_insecure_scheme", {
+        peers: ["http://attacker.example:4001", "http://localhost:4009"]
+      })
+    })
+
+    it("skips the peer silently when no logger is given", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined)
+      const error = vi.spyOn(console, "error").mockImplementation(() => undefined)
+      const log = vi.spyOn(console, "log").mockImplementation(() => undefined)
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(createMockResponse(successResponse()))
+        .mockResolvedValueOnce(createMockResponse({ ok: true, status: 200, data: mixedNodes }))
+        .mockImplementation(networkError)
+      vi.stubGlobal("fetch", fetchMock)
+
+      const client = new RqliteClient({
+        host: "localhost:4001",
+        tls: true,
+        maxRetries: 5,
+        retryBaseDelay: 0
+      })
+
+      await client.execute("INSERT INTO foo VALUES(1)")
+      await vi.runAllTimersAsync()
+      expect(isErr(await client.execute("INSERT INTO foo VALUES(2)"))).toBe(true)
+
+      for (const call of fetchMock.mock.calls) {
+        expect((call[0] as string).startsWith("https:")).toBe(true)
+      }
+      expect(warn).not.toHaveBeenCalled()
+      expect(error).not.toHaveBeenCalled()
+      expect(log).not.toHaveBeenCalled()
+    })
+
+    it("keeps http:// seeds and discovered peers on a non-tls client", async () => {
+      const logger = { warn: vi.fn() }
+      const nodes = {
+        "1": {
+          id: "1",
+          api_addr: "http://localhost:4001",
+          addr: "localhost:4002",
+          leader: true,
+          reachable: true
+        },
+        "2": {
+          id: "2",
+          api_addr: "http://localhost:4007",
+          addr: "localhost:4008",
+          leader: false,
+          reachable: true
+        }
+      }
+      const fetchMock = vi
+        .fn()
+        // Primary fails, http:// seed answers, then discovery runs against it
+        .mockImplementationOnce(networkError)
+        .mockResolvedValueOnce(createMockResponse(successResponse()))
+        .mockResolvedValueOnce(createMockResponse({ ok: true, status: 200, data: nodes }))
+        // Primary fails again, the discovered http:// peer answers
+        .mockImplementationOnce(networkError)
+        .mockResolvedValueOnce(createMockResponse(successResponse()))
+        .mockResolvedValue(createMockResponse({ ok: true, status: 200, data: nodes }))
+      vi.stubGlobal("fetch", fetchMock)
+
+      const client = new RqliteClient({
+        host: "localhost:4001",
+        hosts: ["http://localhost:4003"],
+        tls: false,
+        maxRetries: 3,
+        retryBaseDelay: 0,
+        logger
+      })
+
+      expect(isOk(await client.execute("INSERT INTO foo VALUES(1)"))).toBe(true)
+      await vi.runAllTimersAsync()
+      expect(isOk(await client.execute("INSERT INTO foo VALUES(2)"))).toBe(true)
+
+      const urls = fetchMock.mock.calls.map((call) => call[0] as string)
+      expect(urls[1]).toBe("http://localhost:4003/db/execute")
+      expect(urls[4]).toBe("http://localhost:4007/db/execute")
+      expect(logger.warn).not.toHaveBeenCalled()
     })
   })
 })

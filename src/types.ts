@@ -51,8 +51,13 @@ export type RqliteConfig = {
    * Additional seed hosts to use for cluster bootstrapping (e.g. `["localhost:4003", "localhost:4005"]`).
    *
    * Combined with `host` to form the initial peer pool. Used when the primary host is
-   * unreachable — the client will try each seed in order before giving up.
-   * Ignored when `clusterDiscovery` is `false`.
+   * unreachable — the client will try each seed in order before giving up. Seeds are
+   * used for failover whether or not `clusterDiscovery` is on; discovery only replaces
+   * them with the peers `/nodes` reports.
+   *
+   * With `tls: true`, a seed with an explicit `http://` scheme throws a `ConfigError` at
+   * construction, and a discovered peer advertising `http://` is skipped and reported to
+   * `logger`.
    */
   hosts?: string[]
   /** Use HTTPS instead of HTTP. */
@@ -114,6 +119,34 @@ export type RqliteConfig = {
    * ```
    */
   fetch?: FetchFunction
+  /**
+   * Logger for events the client reports without failing a request, such as a
+   * discovered peer skipped because a `tls: true` client refuses its `http://` scheme.
+   * When omitted, nothing is logged.
+   */
+  logger?: RqliteLogger
+}
+
+/**
+ * Receives the client's log events. Each event is a `snake_case` name plus
+ * `snake_case` fields, never a sentence.
+ *
+ * | Event | Fields | When |
+ * | --- | --- | --- |
+ * | `peer_skipped_insecure_scheme` | `peers: string[]` | `/nodes` advertised peers whose scheme a `tls: true` client refuses |
+ *
+ * @example
+ * ```ts
+ * const client = createRqliteClient({
+ *   host: "rqlite:4001",
+ *   tls: true,
+ *   logger: { warn: (event, fields) => pino.warn(fields, event) },
+ * })
+ * ```
+ */
+export type RqliteLogger = {
+  /** Report an event the caller should see but that did not fail a request. */
+  warn: (event: string, fields: Record<string, unknown>) => void
 }
 
 /**
