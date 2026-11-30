@@ -52,6 +52,12 @@ type RequestOptions = {
 /** Default maximum number of retry attempts for transient failures. */
 const DEFAULT_MAX_RETRIES = 3
 
+/** Default largest response body read, in bytes. */
+const DEFAULT_MAX_RESPONSE_BYTES = 64 * 1024 * 1024
+
+/** Bytes of a non-2xx body kept on `ConnectionError.body`. */
+const ERROR_BODY_BYTES = 256
+
 /** Default maximum number of leader redirect attempts. */
 const DEFAULT_MAX_REDIRECTS = 5
 
@@ -65,6 +71,7 @@ export class RqliteClient {
   private readonly staticAuthHeader: string | undefined
   private readonly authProvider: RqliteAuthProvider | undefined
   private readonly defaultTimeout: number
+  private readonly maxResponseBytes: number
   private readonly config: RqliteConfig
   private readonly followRedirects: boolean
   private readonly maxRetries: number
@@ -88,6 +95,7 @@ export class RqliteClient {
     this.staticAuthHeader = config.auth ? encodeBasicAuth(config.auth) : undefined
     this.authProvider = config.authProvider
     this.defaultTimeout = config.timeout ?? 10_000
+    this.maxResponseBytes = config.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES
     this.config = config
     this.followRedirects = config.followRedirects ?? true
     this.maxRetries = config.maxRetries ?? DEFAULT_MAX_RETRIES
@@ -524,8 +532,11 @@ export class RqliteClient {
         }
         const scheme = this.config.tls === true ? "https" : "http"
         try {
-          const data = (await response.json()) as RqliteNodesResponse
-          const nodes = parseNodesResponse(data)
+          const read = await readJson(response, this.maxResponseBytes)
+          if (!read.ok) {
+            return
+          }
+          const nodes = parseNodesResponse(read.value as RqliteNodesResponse)
           const discovered = nodes
             .filter((n) => n.reachable && n.apiAddr.length > 0)
             .map((n) => normaliseBaseUrl(n.apiAddr, scheme))
@@ -691,7 +702,7 @@ export class RqliteClient {
           continue
         }
 
-        const result = await handleResponse<T>(response, url)
+        const result = await handleResponse<T>(response, url, this.maxResponseBytes)
 
         // On success, trigger background peer discovery (once only).
         if (result.ok) {
@@ -806,7 +817,11 @@ export class RqliteClient {
           return err(new AuthenticationError("forbidden"))
         }
 
-        const body = await response.text()
+        const read = await readText(response, this.maxResponseBytes, false)
+        if (!read.ok) {
+          return err(new ConnectionError("response too large", { url }))
+        }
+        const body = read.text
         const ready = response.status === 200
         const isLeader = body.includes("[Leader]")
 
@@ -968,7 +983,11 @@ function jitteredDelay(baseDelay: number, attempt: number): number {
 }
 
 /** Handle a fetch Response and map to Result. */
-async function handleResponse<T>(response: Response, url: string): Promise<Result<T, ClientError>> {
+async function handleResponse<T>(
+  response: Response,
+  url: string,
+  maxBytes: number
+): Promise<Result<T, ClientError>> {
   if (response.status === 401) {
     return err(new AuthenticationError("unauthorized"))
   }
@@ -978,21 +997,104 @@ async function handleResponse<T>(response: Response, url: string): Promise<Resul
   }
 
   if (!response.ok) {
-    const text = await response.text().catch(() => "")
+    const read = await readText(response, ERROR_BODY_BYTES, true).catch(() => undefined)
+    const body = read?.ok === true && read.text !== "" ? read.text : undefined
     return err(
-      new ConnectionError(
-        `rqlite returned HTTP ${String(response.status)}${text ? `: ${text}` : ""}`,
-        { url }
-      )
+      new ConnectionError(`rqlite returned HTTP ${String(response.status)}`, { url, body })
     )
   }
 
   try {
-    const data = (await response.json()) as T
-    return ok(data)
+    const read = await readJson(response, maxBytes)
+    if (!read.ok) {
+      return err(new ConnectionError("response too large", { url }))
+    }
+    return ok(read.value as T)
   } catch {
     return err(new ConnectionError("failed to parse response as JSON", { url }))
   }
+}
+
+type BodyRead = { ok: true; text: string } | { ok: false }
+
+/**
+ * Read a response body as text, never buffering more than `maxBytes`.
+ * @param response the response to read
+ * @param maxBytes the most bytes read
+ * @param truncate keep the first `maxBytes` of a longer body instead of refusing it
+ * @returns the text, or `ok: false` when the body is longer than `maxBytes` and not truncated
+ */
+async function readText(
+  response: Response,
+  maxBytes: number,
+  truncate: boolean
+): Promise<BodyRead> {
+  const declared = Number(response.headers.get("content-length"))
+  // Typed as possibly missing: a custom fetch may return a response object with no body field.
+  const stream = response.body as ReadableStream<Uint8Array> | null | undefined
+  if (!truncate && declared > maxBytes) {
+    await stream?.cancel().catch(() => undefined)
+    return { ok: false }
+  }
+  // A custom fetch may hand back a response with no body stream.
+  if (stream === null || stream === undefined) {
+    const text = await response.text()
+    if (text.length <= maxBytes) {
+      return { ok: true, text }
+    }
+    return truncate ? { ok: true, text: text.slice(0, maxBytes) } : { ok: false }
+  }
+  const reader = stream.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) {
+        break
+      }
+      const room = maxBytes - total
+      if (value.byteLength > room) {
+        if (!truncate) {
+          return { ok: false }
+        }
+        chunks.push(value.subarray(0, room))
+        total += room
+        break
+      }
+      chunks.push(value)
+      total += value.byteLength
+    }
+  } finally {
+    void reader.cancel().catch(() => undefined)
+  }
+  const bytes = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return { ok: true, text: new TextDecoder().decode(bytes) }
+}
+
+/**
+ * Read a response body as JSON, never buffering more than `maxBytes`.
+ * @param response the response to read
+ * @param maxBytes the most bytes read
+ * @returns the parsed value, or `ok: false` when the body is longer than `maxBytes`
+ * @throws {SyntaxError} when the body is not JSON
+ */
+async function readJson(
+  response: Response,
+  maxBytes: number
+): Promise<{ ok: true; value: unknown } | { ok: false }> {
+  // A custom fetch may hand back a response with no body stream, and only json().
+  const stream = response.body as ReadableStream<Uint8Array> | null | undefined
+  if (stream === null || stream === undefined) {
+    return { ok: true, value: await response.json() }
+  }
+  const read = await readText(response, maxBytes, false)
+  return read.ok ? { ok: true, value: JSON.parse(read.text) as unknown } : read
 }
 
 /** Error codes that prove a request never reached a server (Bun and Node spellings). */
