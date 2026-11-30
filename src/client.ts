@@ -52,6 +52,12 @@ type RequestOptions = {
 /** Default maximum number of retry attempts for transient failures. */
 const DEFAULT_MAX_RETRIES = 3
 
+/** Default largest response body read, in bytes. */
+const DEFAULT_MAX_RESPONSE_BYTES = 64 * 1024 * 1024
+
+/** Bytes of a non-2xx body kept on `ConnectionError.body`. */
+const ERROR_BODY_BYTES = 256
+
 /** Default maximum number of leader redirect attempts. */
 const DEFAULT_MAX_REDIRECTS = 5
 
@@ -65,6 +71,7 @@ export class RqliteClient {
   private readonly staticAuthHeader: string | undefined
   private readonly authProvider: RqliteAuthProvider | undefined
   private readonly defaultTimeout: number
+  private readonly maxResponseBytes: number
   private readonly config: RqliteConfig
   private readonly followRedirects: boolean
   private readonly maxRetries: number
@@ -88,6 +95,7 @@ export class RqliteClient {
     this.staticAuthHeader = config.auth ? encodeBasicAuth(config.auth) : undefined
     this.authProvider = config.authProvider
     this.defaultTimeout = config.timeout ?? 10_000
+    this.maxResponseBytes = config.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES
     this.config = config
     this.followRedirects = config.followRedirects ?? true
     this.maxRetries = config.maxRetries ?? DEFAULT_MAX_RETRIES
@@ -115,22 +123,40 @@ export class RqliteClient {
     this.clientController.abort()
   }
 
-  /** Send a GET request and parse the JSON response. */
+  /**
+   * Send a GET request and parse the JSON response.
+   *
+   * @param path - A path on the node, starting with a single `/`. An absolute or
+   *   protocol-relative URL is refused with a `ConnectionError` and no request is
+   *   sent, because the request carries the client's credentials.
+   */
   async get<T>(
     path: string,
     params?: Record<string, string>,
     signal?: AbortSignal
   ): Promise<Result<T, RqliteError>> {
+    if (!isNodePath(path)) {
+      return err(new ConnectionError("path is not relative to the node"))
+    }
     return this.request<T>({ method: "GET", path, params, signal })
   }
 
-  /** Send a POST request with a JSON body and parse the response. */
+  /**
+   * Send a POST request with a JSON body and parse the response.
+   *
+   * @param path - A path on the node, starting with a single `/`. An absolute or
+   *   protocol-relative URL is refused with a `ConnectionError` and no request is
+   *   sent, because the request carries the client's credentials.
+   */
   async post<T>(
     path: string,
     body: unknown,
     params?: Record<string, string>,
     signal?: AbortSignal
   ): Promise<Result<T, RqliteError>> {
+    if (!isNodePath(path)) {
+      return err(new ConnectionError("path is not relative to the node"))
+    }
     return this.request<T>({ method: "POST", path, body, params, signal })
   }
 
@@ -472,7 +498,8 @@ export class RqliteClient {
     if (!result.ok) {
       return result
     }
-    return ok(parseNodesResponse(result.value))
+    const nodes = parseNodesResponse(result.value)
+    return nodes === undefined ? err(new ConnectionError("malformed nodes response")) : ok(nodes)
   }
 
   /**
@@ -506,8 +533,14 @@ export class RqliteClient {
         }
         const scheme = this.config.tls === true ? "https" : "http"
         try {
-          const data = (await response.json()) as RqliteNodesResponse
-          const nodes = parseNodesResponse(data)
+          const read = await readJson(response, this.maxResponseBytes)
+          if (!read.ok) {
+            return
+          }
+          const nodes = parseNodesResponse(read.value)
+          if (nodes === undefined) {
+            return
+          }
           const discovered = nodes
             .filter((n) => n.reachable && n.apiAddr.length > 0)
             .map((n) => normaliseBaseUrl(n.apiAddr, scheme))
@@ -673,7 +706,7 @@ export class RqliteClient {
           continue
         }
 
-        const result = await handleResponse<T>(response, url)
+        const result = await handleResponse<T>(response, url, this.maxResponseBytes)
 
         // On success, trigger background peer discovery (once only).
         if (result.ok) {
@@ -788,7 +821,11 @@ export class RqliteClient {
           return err(new AuthenticationError("forbidden"))
         }
 
-        const body = await response.text()
+        const read = await readText(response, this.maxResponseBytes, false)
+        if (!read.ok) {
+          return err(new ConnectionError("response too large", { url }))
+        }
+        const body = read.text
         const ready = response.status === 200
         const isLeader = body.includes("[Leader]")
 
@@ -822,6 +859,23 @@ export function createRqliteClient(config: RqliteConfig): RqliteClient {
 // =============================================================================
 
 type ClientError = ConnectionError | AuthenticationError | QueryError
+
+const PATH_CHECK_ORIGIN = "http://node.invalid"
+
+/**
+ * Whether `path` stays on the node it is sent to. `new URL` lets an absolute URL,
+ * `//host` or `/\host` replace the base origin.
+ */
+function isNodePath(path: string): boolean {
+  if (!path.startsWith("/")) {
+    return false
+  }
+  try {
+    return new URL(path, PATH_CHECK_ORIGIN).origin === PATH_CHECK_ORIGIN
+  } catch {
+    return false
+  }
+}
 
 /** Build a full URL from a base URL, path, and optional query params. */
 function buildUrl(baseUrl: string, path: string, params?: Record<string, string>): string {
@@ -933,7 +987,11 @@ function jitteredDelay(baseDelay: number, attempt: number): number {
 }
 
 /** Handle a fetch Response and map to Result. */
-async function handleResponse<T>(response: Response, url: string): Promise<Result<T, ClientError>> {
+async function handleResponse<T>(
+  response: Response,
+  url: string,
+  maxBytes: number
+): Promise<Result<T, ClientError>> {
   if (response.status === 401) {
     return err(new AuthenticationError("unauthorized"))
   }
@@ -943,21 +1001,104 @@ async function handleResponse<T>(response: Response, url: string): Promise<Resul
   }
 
   if (!response.ok) {
-    const text = await response.text().catch(() => "")
+    const read = await readText(response, ERROR_BODY_BYTES, true).catch(() => undefined)
+    const body = read?.ok === true && read.text !== "" ? read.text : undefined
     return err(
-      new ConnectionError(
-        `rqlite returned HTTP ${String(response.status)}${text ? `: ${text}` : ""}`,
-        { url }
-      )
+      new ConnectionError(`rqlite returned HTTP ${String(response.status)}`, { url, body })
     )
   }
 
   try {
-    const data = (await response.json()) as T
-    return ok(data)
+    const read = await readJson(response, maxBytes)
+    if (!read.ok) {
+      return err(new ConnectionError("response too large", { url }))
+    }
+    return ok(read.value as T)
   } catch {
     return err(new ConnectionError("failed to parse response as JSON", { url }))
   }
+}
+
+type BodyRead = { ok: true; text: string } | { ok: false }
+
+/**
+ * Read a response body as text, never buffering more than `maxBytes`.
+ * @param response the response to read
+ * @param maxBytes the most bytes read
+ * @param truncate keep the first `maxBytes` of a longer body instead of refusing it
+ * @returns the text, or `ok: false` when the body is longer than `maxBytes` and not truncated
+ */
+async function readText(
+  response: Response,
+  maxBytes: number,
+  truncate: boolean
+): Promise<BodyRead> {
+  const declared = Number(response.headers.get("content-length"))
+  // Typed as possibly missing: a custom fetch may return a response object with no body field.
+  const stream = response.body as ReadableStream<Uint8Array> | null | undefined
+  if (!truncate && declared > maxBytes) {
+    await stream?.cancel().catch(() => undefined)
+    return { ok: false }
+  }
+  // A custom fetch may hand back a response with no body stream.
+  if (stream === null || stream === undefined) {
+    const text = await response.text()
+    if (text.length <= maxBytes) {
+      return { ok: true, text }
+    }
+    return truncate ? { ok: true, text: text.slice(0, maxBytes) } : { ok: false }
+  }
+  const reader = stream.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) {
+        break
+      }
+      const room = maxBytes - total
+      if (value.byteLength > room) {
+        if (!truncate) {
+          return { ok: false }
+        }
+        chunks.push(value.subarray(0, room))
+        total += room
+        break
+      }
+      chunks.push(value)
+      total += value.byteLength
+    }
+  } finally {
+    void reader.cancel().catch(() => undefined)
+  }
+  const bytes = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return { ok: true, text: new TextDecoder().decode(bytes) }
+}
+
+/**
+ * Read a response body as JSON, never buffering more than `maxBytes`.
+ * @param response the response to read
+ * @param maxBytes the most bytes read
+ * @returns the parsed value, or `ok: false` when the body is longer than `maxBytes`
+ * @throws {SyntaxError} when the body is not JSON
+ */
+async function readJson(
+  response: Response,
+  maxBytes: number
+): Promise<{ ok: true; value: unknown } | { ok: false }> {
+  // A custom fetch may hand back a response with no body stream, and only json().
+  const stream = response.body as ReadableStream<Uint8Array> | null | undefined
+  if (stream === null || stream === undefined) {
+    return { ok: true, value: await response.json() }
+  }
+  const read = await readText(response, maxBytes, false)
+  return read.ok ? { ok: true, value: JSON.parse(read.text) as unknown } : read
 }
 
 /** Error codes that prove a request never reached a server (Bun and Node spellings). */
@@ -1045,13 +1186,14 @@ function buildExecuteParams(options?: ExecuteOptions): Record<string, string> | 
 }
 
 /** Parse the raw rqlite execute response into typed results. */
-function parseExecuteResponse(raw: RqliteExecuteResponse): Result<ExecuteResult[], ClientError> {
-  if (raw.results === undefined) {
-    return err(new ConnectionError("missing results in execute response"))
+function parseExecuteResponse(raw: unknown): Result<ExecuteResult[], ClientError> {
+  const items = resultItems<RqliteExecuteResultItem>(raw, "execute")
+  if (!items.ok) {
+    return items
   }
 
   const results: ExecuteResult[] = []
-  for (const item of raw.results) {
+  for (const item of items.value) {
     if (item.error !== undefined) {
       return err(new QueryError(item.error))
     }
@@ -1110,13 +1252,14 @@ function buildQueryParams(
 }
 
 /** Parse the raw rqlite query response into typed results. */
-function parseQueryResponse(raw: RqliteQueryResponse): Result<QueryResult[], ClientError> {
-  if (raw.results === undefined) {
-    return err(new ConnectionError("missing results in query response"))
+function parseQueryResponse(raw: unknown): Result<QueryResult[], ClientError> {
+  const items = resultItems<RqliteQueryResultItem>(raw, "query")
+  if (!items.ok) {
+    return items
   }
 
   const results: QueryResult[] = []
-  for (const item of raw.results) {
+  for (const item of items.value) {
     if (item.error !== undefined) {
       return err(new QueryError(item.error))
     }
@@ -1197,16 +1340,17 @@ function isSelectStatement(sql: string): boolean {
 
 /** Parse the raw rqlite request response into typed results. */
 function parseRequestResponse(
-  raw: RqliteRequestResponse,
+  raw: unknown,
   statements: unknown[]
 ): Result<RequestResult[], ClientError> {
-  if (raw.results === undefined) {
-    return err(new ConnectionError("missing results in request response"))
+  const items = resultItems<RqliteRequestResultItem>(raw, "request")
+  if (!items.ok) {
+    return items
   }
 
   const results: RequestResult[] = []
-  for (let i = 0; i < raw.results.length; i++) {
-    const item = raw.results[i]
+  for (let i = 0; i < items.value.length; i++) {
+    const item = items.value[i]
     if (item.error !== undefined) {
       return err(new QueryError(item.error))
     }
@@ -1235,6 +1379,46 @@ function parseRequestResponse(
 }
 
 // =============================================================================
+// Response Shape Checks
+// =============================================================================
+
+/** Whether a parsed JSON value is a non-null object. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null
+}
+
+/** Whether a result item's optional field is absent or an array. */
+const arrayOrAbsent = (value: unknown): boolean => value === undefined || Array.isArray(value)
+
+/**
+ * Check a response body's `results` before the parsers read it: an array of non-null objects, whose
+ * `columns`, `types` and `values` are arrays when present, and each `values` row an array.
+ * @param raw the parsed JSON body
+ * @param kind the endpoint, named in the error
+ * @returns the result items, or a ConnectionError naming what was wrong
+ */
+function resultItems<Item>(raw: unknown, kind: string): Result<Item[], ConnectionError> {
+  if (isRecord(raw) && raw.results === undefined) {
+    return err(new ConnectionError(`missing results in ${kind} response`))
+  }
+  const items = isRecord(raw) ? raw.results : undefined
+  const wellFormed =
+    Array.isArray(items) &&
+    items.every(
+      (item) =>
+        isRecord(item) &&
+        arrayOrAbsent(item.columns) &&
+        arrayOrAbsent(item.types) &&
+        arrayOrAbsent(item.values) &&
+        (item.values === undefined || (item.values as unknown[]).every(Array.isArray))
+    )
+  if (!wellFormed) {
+    return err(new ConnectionError(`malformed ${kind} response`))
+  }
+  return ok(items as Item[])
+}
+
+// =============================================================================
 // Nodes Response Parsing
 // =============================================================================
 
@@ -1251,9 +1435,25 @@ type RqliteNodeItem = {
 /** Raw response from rqlite's `/nodes` endpoint. */
 type RqliteNodesResponse = Record<string, RqliteNodeItem>
 
-/** Map raw nodes response to typed ClusterNode array. */
-function parseNodesResponse(raw: RqliteNodesResponse): ClusterNode[] {
-  return Object.values(raw).map((node) => ({
+/**
+ * Map a raw `/nodes` response to typed nodes.
+ * @param raw the parsed JSON body
+ * @returns the nodes, or undefined when the body is not an object of node objects, each with a
+ *   string `api_addr` and a boolean `reachable`
+ */
+function parseNodesResponse(raw: unknown): ClusterNode[] | undefined {
+  if (!isRecord(raw) || Array.isArray(raw)) {
+    return undefined
+  }
+  const values = Object.values(raw)
+  const wellFormed = values.every(
+    (node) =>
+      isRecord(node) && typeof node.api_addr === "string" && typeof node.reachable === "boolean"
+  )
+  if (!wellFormed) {
+    return undefined
+  }
+  return (values as RqliteNodeItem[]).map((node) => ({
     id: node.id,
     apiAddr: node.api_addr,
     addr: node.addr,

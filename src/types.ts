@@ -67,6 +67,11 @@ export type RqliteConfig = {
   authProvider?: RqliteAuthProvider
   /** Default request timeout in milliseconds. */
   timeout?: number
+  /**
+   * Largest response body the client reads, in bytes. A larger body fails the request with
+   * `ConnectionError("response too large")` before it is buffered in full. Defaults to 64 MiB.
+   */
+  maxResponseBytes?: number
   /** Default consistency level for queries. */
   consistencyLevel?: ConsistencyLevel
   /** Default freshness options for stale reads. */

@@ -1,3 +1,4 @@
+import fc from "fast-check"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { createRqliteClient, RqliteClient } from "../../client"
@@ -85,6 +86,239 @@ describe("RqliteClient", () => {
         expect.stringContaining("https://localhost:4001/status"),
         expect.any(Object)
       )
+    })
+  })
+
+  // qualithm/pm#4894: a body of unexpected shape is an error result, never a thrown TypeError.
+  describe("malformed response bodies", () => {
+    const clientReturning = (body: string): RqliteClient =>
+      new RqliteClient({
+        host: "localhost:4001",
+        clusterDiscovery: false,
+        maxRetries: 0,
+        fetch: vi.fn().mockImplementation(async () => Promise.resolve(new Response(body)))
+      })
+
+    const calls: [string, (client: RqliteClient) => Promise<unknown>][] = [
+      ["execute", async (client) => client.execute("INSERT INTO t VALUES(1)")],
+      ["query", async (client) => client.query("SELECT 1")],
+      [
+        "requestBatch",
+        async (client) => client.requestBatch([["SELECT 1"], ["INSERT INTO t VALUES(1)"]])
+      ]
+    ]
+    const bodies = [
+      "null",
+      '{"results":5}',
+      '{"results":"abc"}',
+      '{"results":[null]}',
+      '{"results":[{"values":[1]}]}',
+      "[]"
+    ]
+
+    for (const [name, call] of calls) {
+      it.each(bodies)(`${name} returns a ConnectionError for %s`, async (body) => {
+        const result = (await call(clientReturning(body))) as { ok: boolean; error?: unknown }
+        expect(result.ok).toBe(false)
+        expect(result.error).toBeInstanceOf(ConnectionError)
+      })
+    }
+
+    it('reports {"results":"abc"} from execute as malformed, not as a write', async () => {
+      const result = await clientReturning('{"results":"abc"}').execute("INSERT INTO t VALUES(1)")
+      expect(isErr(result) && result.error.message).toBe("malformed execute response")
+    })
+
+    it.each(["null", '{"a":null}', '{"a":{"api_addr":1,"reachable":true}}', "[]"])(
+      "nodes returns a ConnectionError for %s",
+      async (body) => {
+        const result = await clientReturning(body).nodes()
+        expect(isErr(result) && result.error.message).toBe("malformed nodes response")
+      }
+    )
+
+    it("never throws on arbitrary JSON", async () => {
+      await fc.assert(
+        fc.asyncProperty(fc.json(), async (body) => {
+          const client = clientReturning(body)
+          for (const [, call] of calls) {
+            await call(client)
+          }
+          await client.nodes()
+        }),
+        { numRuns: 200 }
+      )
+    })
+  })
+
+  describe("response size cap", () => {
+    /** A streamed body of `size` bytes, counting how many chunks were pulled. */
+    function streamed(size: number, status = 200): { response: Response; pulled: () => number } {
+      const chunk = new Uint8Array(1024).fill(120)
+      let sent = 0
+      let pulls = 0
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          pulls++
+          if (sent >= size) {
+            controller.close()
+            return
+          }
+          const next = chunk.subarray(0, Math.min(chunk.byteLength, size - sent))
+          sent += next.byteLength
+          controller.enqueue(next)
+        }
+      })
+      return { response: new Response(body, { status }), pulled: () => pulls }
+    }
+
+    const clientFor = (response: Response, maxResponseBytes?: number): RqliteClient =>
+      new RqliteClient({
+        host: "localhost:4001",
+        clusterDiscovery: false,
+        maxRetries: 0,
+        maxResponseBytes,
+        fetch: vi.fn().mockResolvedValue(response)
+      })
+
+    it("refuses a 200 body past the cap without reading all of it", async () => {
+      const { response, pulled } = streamed(1024 * 1024)
+      const result = await clientFor(response, 4096).status()
+
+      expect(isErr(result)).toBe(true)
+      if (isErr(result)) {
+        expect(result.error).toBeInstanceOf(ConnectionError)
+        expect(result.error.message).toBe("response too large")
+      }
+      expect(pulled()).toBeLessThan(16)
+    })
+
+    it("refuses a body whose Content-Length is past the cap before reading it", async () => {
+      const response = new Response("{}", { headers: { "content-length": "999999" } })
+      const result = await clientFor(response, 4096).status()
+
+      expect(isErr(result) && result.error.message).toBe("response too large")
+    })
+
+    it("reads a body within the cap", async () => {
+      const response = new Response(JSON.stringify({ store: { ready: true } }))
+      const result = await clientFor(response, 4096).status()
+
+      expect(isOk(result) && result.value).toEqual({ store: { ready: true } })
+    })
+
+    it("keeps a non-2xx body out of the message and truncates it on a separate field", async () => {
+      const { response } = streamed(1024 * 1024, 502)
+      const result = await clientFor(response).status()
+
+      expect(isErr(result)).toBe(true)
+      if (isErr(result) && result.error instanceof ConnectionError) {
+        expect(result.error.message).toBe("rqlite returned HTTP 502")
+        expect(result.error.body).toBe("x".repeat(256))
+      }
+    })
+
+    it("leaves body unset for an empty non-2xx response", async () => {
+      const result = await clientFor(new Response("", { status: 500 })).status()
+
+      expect(isErr(result) && result.error instanceof ConnectionError && result.error.body).toBe(
+        undefined
+      )
+    })
+
+    it("refuses a readyz body past the cap", async () => {
+      const { response } = streamed(1024 * 1024)
+      const result = await clientFor(response, 4096).ready()
+
+      expect(isErr(result) && result.error.message).toBe("response too large")
+    })
+
+    it("truncates a non-2xx body from a fetch that gives no body stream", async () => {
+      const fetchMock = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 503,
+        body: null,
+        text: vi.fn().mockResolvedValue("y".repeat(1000)),
+        headers: new Headers()
+      })
+      const client = new RqliteClient({
+        host: "localhost:4001",
+        clusterDiscovery: false,
+        maxRetries: 0,
+        fetch: fetchMock
+      })
+
+      const result = await client.status()
+
+      expect(isErr(result) && result.error instanceof ConnectionError && result.error.body).toBe(
+        "y".repeat(256)
+      )
+    })
+
+    it("refuses a readyz body past the cap from a fetch that gives no body stream", async () => {
+      const fetchMock = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        body: null,
+        text: vi.fn().mockResolvedValue("z".repeat(5000)),
+        headers: new Headers()
+      })
+      const client = new RqliteClient({
+        host: "localhost:4001",
+        clusterDiscovery: false,
+        maxRetries: 0,
+        maxResponseBytes: 4096,
+        fetch: fetchMock
+      })
+
+      expect(isErr(await client.ready())).toBe(true)
+    })
+  })
+
+  describe("get and post paths", () => {
+    const foreign = [
+      "//evil.example/x",
+      "https://evil.example/y",
+      "/\\evil.example/z",
+      "status",
+      "http:evil.example",
+      "//[not-a-host"
+    ]
+
+    it.each(foreign)("refuses %s without sending a request", async (path) => {
+      const fetchMock = vi.fn()
+      const client = new RqliteClient({
+        host: "localhost:4001",
+        auth: { username: "u", password: "p" },
+        fetch: fetchMock,
+        clusterDiscovery: false
+      })
+
+      const got = await client.get(path)
+      const posted = await client.post(path, ["SELECT 1"])
+
+      for (const result of [got, posted]) {
+        expect(isErr(result)).toBe(true)
+        if (isErr(result)) {
+          expect(result.error).toBeInstanceOf(ConnectionError)
+          expect(result.error.message).toBe("path is not relative to the node")
+        }
+      }
+      expect(fetchMock).not.toHaveBeenCalled()
+    })
+
+    it("sends a relative path to the node", async () => {
+      const fetchMock = mockFetch({ ok: true, status: 200, data: { results: [] } })
+      const client = new RqliteClient({ host: "localhost:4001", clusterDiscovery: false })
+
+      expect(isOk(await client.get("/status", { pretty: "true" }))).toBe(true)
+      expect(isOk(await client.post("/db/execute", ["SELECT 1"]))).toBe(true)
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        "http://localhost:4001/status?pretty=true",
+        expect.any(Object)
+      )
+      expect(fetchMock).toHaveBeenCalledWith("http://localhost:4001/db/execute", expect.any(Object))
     })
   })
 
