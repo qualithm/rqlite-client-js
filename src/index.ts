@@ -9,7 +9,13 @@ export type { Err, Ok, Result } from "./result.js"
 export { err, isErr, isOk, ok, toRows, toRowsPaginated } from "./result.js"
 
 // Errors
-export { AuthenticationError, ConnectionError, QueryError, RqliteError } from "./errors.js"
+export {
+  AuthenticationError,
+  ConfigError,
+  ConnectionError,
+  QueryError,
+  RqliteError
+} from "./errors.js"
 
 // Client
 export { createRqliteClient, RqliteClient } from "./client.js"
@@ -32,6 +38,7 @@ export type {
   RqliteAuth,
   RqliteAuthProvider,
   RqliteConfig,
+  RqliteLogger,
   SqlStatement,
   SqlValue,
   TaggedExecuteResult,
