@@ -90,6 +90,7 @@ const client = createRqliteClient({
     password: "secret"
   },
   timeout: 10_000, // default request timeout (ms)
+  maxResponseBytes: 64 * 1024 * 1024, // largest response body read
   consistencyLevel: "weak", // default for queries
   freshness: {
     // for "none" consistency

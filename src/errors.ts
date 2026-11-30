@@ -44,10 +44,17 @@ export class ConnectionError extends RqliteError {
   /** The URL that was being connected to, if available. */
   readonly url: string | undefined
 
-  constructor(message: string, options?: ErrorOptions & { url?: string }) {
+  /**
+   * The start of a non-2xx response body, truncated, if the server sent one. Kept out of
+   * `message`, which may be logged.
+   */
+  readonly body: string | undefined
+
+  constructor(message: string, options?: ErrorOptions & { url?: string; body?: string }) {
     super(message, options)
     this.name = "ConnectionError"
     this.url = options?.url
+    this.body = options?.body
   }
 
   /** Type-narrowing check for ConnectionError. */
