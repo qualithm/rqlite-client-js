@@ -75,7 +75,14 @@ export function toRows(result: {
   return values.map((row) => {
     const obj: Record<string, unknown> = {}
     for (let i = 0; i < columns.length; i++) {
-      obj[columns[i]] = row[i]
+      // Column names come from the server: a plain assignment to "__proto__"
+      // would set the row's prototype instead of adding the column.
+      Object.defineProperty(obj, columns[i], {
+        value: row[i],
+        enumerable: true,
+        writable: true,
+        configurable: true
+      })
     }
     return obj
   })
