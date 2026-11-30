@@ -88,6 +88,53 @@ describe("RqliteClient", () => {
     })
   })
 
+  describe("get and post paths", () => {
+    const foreign = [
+      "//evil.example/x",
+      "https://evil.example/y",
+      "/\\evil.example/z",
+      "status",
+      "http:evil.example",
+      "//[not-a-host"
+    ]
+
+    it.each(foreign)("refuses %s without sending a request", async (path) => {
+      const fetchMock = vi.fn()
+      const client = new RqliteClient({
+        host: "localhost:4001",
+        auth: { username: "u", password: "p" },
+        fetch: fetchMock,
+        clusterDiscovery: false
+      })
+
+      const got = await client.get(path)
+      const posted = await client.post(path, ["SELECT 1"])
+
+      for (const result of [got, posted]) {
+        expect(isErr(result)).toBe(true)
+        if (isErr(result)) {
+          expect(result.error).toBeInstanceOf(ConnectionError)
+          expect(result.error.message).toBe("path is not relative to the node")
+        }
+      }
+      expect(fetchMock).not.toHaveBeenCalled()
+    })
+
+    it("sends a relative path to the node", async () => {
+      const fetchMock = mockFetch({ ok: true, status: 200, data: { results: [] } })
+      const client = new RqliteClient({ host: "localhost:4001", clusterDiscovery: false })
+
+      expect(isOk(await client.get("/status", { pretty: "true" }))).toBe(true)
+      expect(isOk(await client.post("/db/execute", ["SELECT 1"]))).toBe(true)
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        "http://localhost:4001/status?pretty=true",
+        expect.any(Object)
+      )
+      expect(fetchMock).toHaveBeenCalledWith("http://localhost:4001/db/execute", expect.any(Object))
+    })
+  })
+
   describe("custom fetch", () => {
     it("uses custom fetch when provided", async () => {
       const customFetch = vi.fn().mockResolvedValue({
