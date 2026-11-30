@@ -39,5 +39,6 @@ Never skip an advisory. When no bump or top-level override can clear it (a depen
 patched major), patch that dependent with `bun patch` or replace it; until then the audit stays red
 and its issue stays open.
 
-Published libraries ship zero `dependencies`; an override-only fix needs no release, but a change to
-`dependencies`/`peerDependencies` does.
+`overrides` fixes only this repo's own audit: npm consumers never see it. An advisory in a shipped
+`dependencies` entry or its transitive tree needs a `dependencies` bump (or range change) and a
+patch release. A devDependency-only advisory needs no release.
