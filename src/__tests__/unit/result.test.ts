@@ -107,6 +107,27 @@ describe("Result", () => {
       ])
     })
 
+    it("keeps a __proto__ column as an own property without changing the row's prototype", () => {
+      const rows = toRows({
+        columns: ["id", "__proto__"],
+        values: [
+          [1, { role: "admin" }],
+          [2, null]
+        ]
+      })
+
+      expect(Object.getPrototypeOf(rows[0])).toBe(Object.prototype)
+      expect(Object.getPrototypeOf(rows[1])).toBe(Object.prototype)
+      expect(Object.keys(rows[0])).toEqual(["id", "__proto__"])
+      expect(Object.getOwnPropertyDescriptor(rows[0], "__proto__")?.value).toEqual({
+        role: "admin"
+      })
+      expect(rows[0].role).toBeUndefined()
+      expect(Object.hasOwn(rows[1], "__proto__")).toBe(true)
+      expect(Object.getOwnPropertyDescriptor(rows[1], "__proto__")?.value).toBeNull()
+      expect(Object.prototype.hasOwnProperty.call(rows[1], "id")).toBe(true)
+    })
+
     it("returns empty array when values is empty", () => {
       const result = {
         columns: ["id", "name"],
