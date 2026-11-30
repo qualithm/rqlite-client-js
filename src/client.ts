@@ -2,7 +2,13 @@
  * HTTP client for rqlite.
  */
 
-import { AuthenticationError, ConnectionError, QueryError, type RqliteError } from "./errors.js"
+import {
+  AuthenticationError,
+  ConfigError,
+  ConnectionError,
+  QueryError,
+  type RqliteError
+} from "./errors.js"
 import { err, ok, type Result } from "./result.js"
 import type {
   ClusterNode,
@@ -19,6 +25,7 @@ import type {
   RqliteAuth,
   RqliteAuthProvider,
   RqliteConfig,
+  RqliteLogger,
   SqlValue
 } from "./types.js"
 
@@ -64,6 +71,11 @@ const DEFAULT_MAX_REDIRECTS = 5
 /** Default base delay in milliseconds for exponential backoff. */
 const DEFAULT_RETRY_BASE_DELAY = 100
 
+/** Logger used when the caller supplies none: drops every event. */
+const NOOP_LOGGER: RqliteLogger = {
+  warn: () => undefined
+}
+
 /** rqlite HTTP client with connection management and authentication. */
 export class RqliteClient {
   private readonly baseUrl: string
@@ -80,6 +92,7 @@ export class RqliteClient {
   private readonly fetchFn: FetchFunction
   private readonly clientController: AbortController
   private readonly clusterDiscovery: boolean
+  private readonly logger: RqliteLogger
   /** Ordered list of known peer base URLs. The primary host is always first. */
   private peers: string[]
   private _destroyed = false
@@ -104,7 +117,8 @@ export class RqliteClient {
     this.fetchFn = config.fetch ?? globalThis.fetch
     this.clientController = new AbortController()
     this.clusterDiscovery = config.clusterDiscovery ?? true
-    this.peers = buildPeerList(scheme, config.host, config.hosts)
+    this.logger = config.logger ?? NOOP_LOGGER
+    this.peers = buildPeerList(scheme, config.host, config.hosts, this.allowedSchemes)
   }
 
   /** Whether this client has been destroyed. */
@@ -541,9 +555,14 @@ export class RqliteClient {
           if (nodes === undefined) {
             return
           }
-          const discovered = nodes
+          const candidates = nodes
             .filter((n) => n.reachable && n.apiAddr.length > 0)
             .map((n) => normaliseBaseUrl(n.apiAddr, scheme))
+          const discovered = candidates.filter((u) => hasAllowedScheme(u, this.allowedSchemes))
+          const skipped = candidates.filter((u) => !discovered.includes(u))
+          if (skipped.length > 0) {
+            this.logger.warn("peer_skipped_insecure_scheme", { peers: skipped })
+          }
           if (discovered.length > 0) {
             // Always keep the primary host first so it's preferred.
             const primary = this.baseUrl
@@ -849,7 +868,11 @@ export class RqliteClient {
 // Factory
 // =============================================================================
 
-/** Create a new rqlite client. */
+/**
+ * Create a new rqlite client.
+ *
+ * @throws {ConfigError} When `tls` is `true` and a seed in `hosts` has an `http://` scheme.
+ */
 export function createRqliteClient(config: RqliteConfig): RqliteClient {
   return new RqliteClient(config)
 }
@@ -904,17 +927,36 @@ function normaliseBaseUrl(apiAddr: string, scheme: string): string {
   return `${scheme}://${apiAddr}`
 }
 
+/** Whether a base URL's scheme is one the client may send requests over. */
+function hasAllowedScheme(baseUrl: string, allowedSchemes: Set<string>): boolean {
+  return allowedSchemes.has(new URL(baseUrl).protocol)
+}
+
 /**
  * Build the initial ordered peer list from the primary host and optional seed hosts.
  * The primary host is always first.
+ *
+ * @throws {ConfigError} When a seed's scheme is not allowed, such as an `http://` seed
+ *   on a `tls: true` client, which would send credentials and SQL in plaintext.
  */
-function buildPeerList(scheme: string, host: string, extraHosts?: string[]): string[] {
+function buildPeerList(
+  scheme: string,
+  host: string,
+  extraHosts: string[] | undefined,
+  allowedSchemes: Set<string>
+): string[] {
   const primary = `${scheme}://${host}`
   if (extraHosts === undefined || extraHosts.length === 0) {
     return [primary]
   }
-  const extras = extraHosts.map((h) => normaliseBaseUrl(h, scheme)).filter((u) => u !== primary)
-  return [primary, ...extras]
+  const extras = extraHosts.map((h) => {
+    const url = normaliseBaseUrl(h, scheme)
+    if (!hasAllowedScheme(url, allowedSchemes)) {
+      throw new ConfigError(`seed host ${h} is not https; a tls client refuses plaintext peers`)
+    }
+    return url
+  })
+  return [primary, ...extras.filter((u) => u !== primary)]
 }
 
 /** Encode basic auth credentials as a header value (UTF-8 safe). */

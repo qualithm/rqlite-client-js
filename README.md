@@ -24,7 +24,8 @@ dependencies — uses native `fetch`.
 - **TLS & mTLS** — HTTPS via native fetch; custom `fetch` injection for client certificates
 - **Cluster inspection** — node status, readiness, and cluster listing
 - **Result types** — `Result<T, E>` discriminated unions, no thrown exceptions
-- **Typed errors** — `ConnectionError`, `QueryError`, `AuthenticationError` with `isError()` guards
+- **Typed errors** — `ConnectionError`, `QueryError`, `AuthenticationError`, `ConfigError` with
+  `isError()` guards
 - **Zero dependencies** — uses native `fetch`
 - **Cross-runtime** — Bun, Node.js 20+, Deno
 
@@ -103,9 +104,19 @@ const client = createRqliteClient({
   retryBaseDelay: 100, // backoff base delay (ms)
   hosts: ["localhost:4003", "localhost:4005"], // additional seed nodes
   clusterDiscovery: true, // discover peers via /nodes after first success
-  fetch: customFetch // custom fetch for mTLS (see examples/mtls.ts)
+  fetch: customFetch, // custom fetch for mTLS (see examples/mtls.ts)
+  logger: { warn: (event, fields) => log.warn(fields, event) } // receives client log events
 })
 ```
+
+Seeds in `hosts` are tried on failover whether or not `clusterDiscovery` is on. With `tls: true`,
+every peer must be `https`: a seed written as `http://…` throws a `ConfigError` when the client is
+built, and a peer that `/nodes` advertises as `http://…` is skipped, so credentials and SQL never
+leave over plaintext. Each discovery pass that skips peers sends one `peer_skipped_insecure_scheme`
+event, with the skipped addresses in `peers`, to `logger`.
+
+The client writes nothing to stdout or stderr. Pass a `logger` to see its events; without one they
+are dropped.
 
 #### Custom Fetch (mTLS)
 
