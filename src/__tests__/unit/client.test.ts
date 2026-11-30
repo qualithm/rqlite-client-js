@@ -1,3 +1,4 @@
+import fc from "fast-check"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { createRqliteClient, RqliteClient } from "../../client"
@@ -84,6 +85,68 @@ describe("RqliteClient", () => {
       expect(fetchMock).toHaveBeenCalledWith(
         expect.stringContaining("https://localhost:4001/status"),
         expect.any(Object)
+      )
+    })
+  })
+
+  // qualithm/pm#4894: a body of unexpected shape is an error result, never a thrown TypeError.
+  describe("malformed response bodies", () => {
+    const clientReturning = (body: string): RqliteClient =>
+      new RqliteClient({
+        host: "localhost:4001",
+        clusterDiscovery: false,
+        maxRetries: 0,
+        fetch: vi.fn().mockImplementation(async () => Promise.resolve(new Response(body)))
+      })
+
+    const calls: [string, (client: RqliteClient) => Promise<unknown>][] = [
+      ["execute", async (client) => client.execute("INSERT INTO t VALUES(1)")],
+      ["query", async (client) => client.query("SELECT 1")],
+      [
+        "requestBatch",
+        async (client) => client.requestBatch([["SELECT 1"], ["INSERT INTO t VALUES(1)"]])
+      ]
+    ]
+    const bodies = [
+      "null",
+      '{"results":5}',
+      '{"results":"abc"}',
+      '{"results":[null]}',
+      '{"results":[{"values":[1]}]}',
+      "[]"
+    ]
+
+    for (const [name, call] of calls) {
+      it.each(bodies)(`${name} returns a ConnectionError for %s`, async (body) => {
+        const result = (await call(clientReturning(body))) as { ok: boolean; error?: unknown }
+        expect(result.ok).toBe(false)
+        expect(result.error).toBeInstanceOf(ConnectionError)
+      })
+    }
+
+    it('reports {"results":"abc"} from execute as malformed, not as a write', async () => {
+      const result = await clientReturning('{"results":"abc"}').execute("INSERT INTO t VALUES(1)")
+      expect(isErr(result) && result.error.message).toBe("malformed execute response")
+    })
+
+    it.each(["null", '{"a":null}', '{"a":{"api_addr":1,"reachable":true}}', "[]"])(
+      "nodes returns a ConnectionError for %s",
+      async (body) => {
+        const result = await clientReturning(body).nodes()
+        expect(isErr(result) && result.error.message).toBe("malformed nodes response")
+      }
+    )
+
+    it("never throws on arbitrary JSON", async () => {
+      await fc.assert(
+        fc.asyncProperty(fc.json(), async (body) => {
+          const client = clientReturning(body)
+          for (const [, call] of calls) {
+            await call(client)
+          }
+          await client.nodes()
+        }),
+        { numRuns: 200 }
       )
     })
   })

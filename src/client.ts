@@ -498,7 +498,8 @@ export class RqliteClient {
     if (!result.ok) {
       return result
     }
-    return ok(parseNodesResponse(result.value))
+    const nodes = parseNodesResponse(result.value)
+    return nodes === undefined ? err(new ConnectionError("malformed nodes response")) : ok(nodes)
   }
 
   /**
@@ -536,7 +537,10 @@ export class RqliteClient {
           if (!read.ok) {
             return
           }
-          const nodes = parseNodesResponse(read.value as RqliteNodesResponse)
+          const nodes = parseNodesResponse(read.value)
+          if (nodes === undefined) {
+            return
+          }
           const discovered = nodes
             .filter((n) => n.reachable && n.apiAddr.length > 0)
             .map((n) => normaliseBaseUrl(n.apiAddr, scheme))
@@ -1182,13 +1186,14 @@ function buildExecuteParams(options?: ExecuteOptions): Record<string, string> | 
 }
 
 /** Parse the raw rqlite execute response into typed results. */
-function parseExecuteResponse(raw: RqliteExecuteResponse): Result<ExecuteResult[], ClientError> {
-  if (raw.results === undefined) {
-    return err(new ConnectionError("missing results in execute response"))
+function parseExecuteResponse(raw: unknown): Result<ExecuteResult[], ClientError> {
+  const items = resultItems<RqliteExecuteResultItem>(raw, "execute")
+  if (!items.ok) {
+    return items
   }
 
   const results: ExecuteResult[] = []
-  for (const item of raw.results) {
+  for (const item of items.value) {
     if (item.error !== undefined) {
       return err(new QueryError(item.error))
     }
@@ -1247,13 +1252,14 @@ function buildQueryParams(
 }
 
 /** Parse the raw rqlite query response into typed results. */
-function parseQueryResponse(raw: RqliteQueryResponse): Result<QueryResult[], ClientError> {
-  if (raw.results === undefined) {
-    return err(new ConnectionError("missing results in query response"))
+function parseQueryResponse(raw: unknown): Result<QueryResult[], ClientError> {
+  const items = resultItems<RqliteQueryResultItem>(raw, "query")
+  if (!items.ok) {
+    return items
   }
 
   const results: QueryResult[] = []
-  for (const item of raw.results) {
+  for (const item of items.value) {
     if (item.error !== undefined) {
       return err(new QueryError(item.error))
     }
@@ -1334,16 +1340,17 @@ function isSelectStatement(sql: string): boolean {
 
 /** Parse the raw rqlite request response into typed results. */
 function parseRequestResponse(
-  raw: RqliteRequestResponse,
+  raw: unknown,
   statements: unknown[]
 ): Result<RequestResult[], ClientError> {
-  if (raw.results === undefined) {
-    return err(new ConnectionError("missing results in request response"))
+  const items = resultItems<RqliteRequestResultItem>(raw, "request")
+  if (!items.ok) {
+    return items
   }
 
   const results: RequestResult[] = []
-  for (let i = 0; i < raw.results.length; i++) {
-    const item = raw.results[i]
+  for (let i = 0; i < items.value.length; i++) {
+    const item = items.value[i]
     if (item.error !== undefined) {
       return err(new QueryError(item.error))
     }
@@ -1372,6 +1379,46 @@ function parseRequestResponse(
 }
 
 // =============================================================================
+// Response Shape Checks
+// =============================================================================
+
+/** Whether a parsed JSON value is a non-null object. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null
+}
+
+/** Whether a result item's optional field is absent or an array. */
+const arrayOrAbsent = (value: unknown): boolean => value === undefined || Array.isArray(value)
+
+/**
+ * Check a response body's `results` before the parsers read it: an array of non-null objects, whose
+ * `columns`, `types` and `values` are arrays when present, and each `values` row an array.
+ * @param raw the parsed JSON body
+ * @param kind the endpoint, named in the error
+ * @returns the result items, or a ConnectionError naming what was wrong
+ */
+function resultItems<Item>(raw: unknown, kind: string): Result<Item[], ConnectionError> {
+  if (isRecord(raw) && raw.results === undefined) {
+    return err(new ConnectionError(`missing results in ${kind} response`))
+  }
+  const items = isRecord(raw) ? raw.results : undefined
+  const wellFormed =
+    Array.isArray(items) &&
+    items.every(
+      (item) =>
+        isRecord(item) &&
+        arrayOrAbsent(item.columns) &&
+        arrayOrAbsent(item.types) &&
+        arrayOrAbsent(item.values) &&
+        (item.values === undefined || (item.values as unknown[]).every(Array.isArray))
+    )
+  if (!wellFormed) {
+    return err(new ConnectionError(`malformed ${kind} response`))
+  }
+  return ok(items as Item[])
+}
+
+// =============================================================================
 // Nodes Response Parsing
 // =============================================================================
 
@@ -1388,9 +1435,25 @@ type RqliteNodeItem = {
 /** Raw response from rqlite's `/nodes` endpoint. */
 type RqliteNodesResponse = Record<string, RqliteNodeItem>
 
-/** Map raw nodes response to typed ClusterNode array. */
-function parseNodesResponse(raw: RqliteNodesResponse): ClusterNode[] {
-  return Object.values(raw).map((node) => ({
+/**
+ * Map a raw `/nodes` response to typed nodes.
+ * @param raw the parsed JSON body
+ * @returns the nodes, or undefined when the body is not an object of node objects, each with a
+ *   string `api_addr` and a boolean `reachable`
+ */
+function parseNodesResponse(raw: unknown): ClusterNode[] | undefined {
+  if (!isRecord(raw) || Array.isArray(raw)) {
+    return undefined
+  }
+  const values = Object.values(raw)
+  const wellFormed = values.every(
+    (node) =>
+      isRecord(node) && typeof node.api_addr === "string" && typeof node.reachable === "boolean"
+  )
+  if (!wellFormed) {
+    return undefined
+  }
+  return (values as RqliteNodeItem[]).map((node) => ({
     id: node.id,
     apiAddr: node.api_addr,
     addr: node.addr,
