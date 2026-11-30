@@ -19,6 +19,7 @@ const RQLITE_ERROR_TAG = "RqliteError" as const
 const CONNECTION_ERROR_TAG = "ConnectionError" as const
 const QUERY_ERROR_TAG = "QueryError" as const
 const AUTHENTICATION_ERROR_TAG = "AuthenticationError" as const
+const CONFIG_ERROR_TAG = "ConfigError" as const
 
 /** Base error for all rqlite client errors. */
 export class RqliteError extends Error {
@@ -92,5 +93,21 @@ export class AuthenticationError extends RqliteError {
   /** Type-narrowing check for AuthenticationError. */
   static override isError(value: unknown): value is AuthenticationError {
     return value instanceof AuthenticationError
+  }
+}
+
+/** Error thrown when a client is constructed with an invalid configuration. */
+export class ConfigError extends RqliteError {
+  /** Discriminant tag — always `"ConfigError"`. */
+  override readonly tag = CONFIG_ERROR_TAG
+
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options)
+    this.name = "ConfigError"
+  }
+
+  /** Type-narrowing check for ConfigError. */
+  static override isError(value: unknown): value is ConfigError {
+    return value instanceof ConfigError
   }
 }
