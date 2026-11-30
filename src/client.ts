@@ -115,22 +115,40 @@ export class RqliteClient {
     this.clientController.abort()
   }
 
-  /** Send a GET request and parse the JSON response. */
+  /**
+   * Send a GET request and parse the JSON response.
+   *
+   * @param path - A path on the node, starting with a single `/`. An absolute or
+   *   protocol-relative URL is refused with a `ConnectionError` and no request is
+   *   sent, because the request carries the client's credentials.
+   */
   async get<T>(
     path: string,
     params?: Record<string, string>,
     signal?: AbortSignal
   ): Promise<Result<T, RqliteError>> {
+    if (!isNodePath(path)) {
+      return err(new ConnectionError("path is not relative to the node"))
+    }
     return this.request<T>({ method: "GET", path, params, signal })
   }
 
-  /** Send a POST request with a JSON body and parse the response. */
+  /**
+   * Send a POST request with a JSON body and parse the response.
+   *
+   * @param path - A path on the node, starting with a single `/`. An absolute or
+   *   protocol-relative URL is refused with a `ConnectionError` and no request is
+   *   sent, because the request carries the client's credentials.
+   */
   async post<T>(
     path: string,
     body: unknown,
     params?: Record<string, string>,
     signal?: AbortSignal
   ): Promise<Result<T, RqliteError>> {
+    if (!isNodePath(path)) {
+      return err(new ConnectionError("path is not relative to the node"))
+    }
     return this.request<T>({ method: "POST", path, body, params, signal })
   }
 
@@ -822,6 +840,23 @@ export function createRqliteClient(config: RqliteConfig): RqliteClient {
 // =============================================================================
 
 type ClientError = ConnectionError | AuthenticationError | QueryError
+
+const PATH_CHECK_ORIGIN = "http://node.invalid"
+
+/**
+ * Whether `path` stays on the node it is sent to. `new URL` lets an absolute URL,
+ * `//host` or `/\host` replace the base origin.
+ */
+function isNodePath(path: string): boolean {
+  if (!path.startsWith("/")) {
+    return false
+  }
+  try {
+    return new URL(path, PATH_CHECK_ORIGIN).origin === PATH_CHECK_ORIGIN
+  } catch {
+    return false
+  }
+}
 
 /** Build a full URL from a base URL, path, and optional query params. */
 function buildUrl(baseUrl: string, path: string, params?: Record<string, string>): string {
