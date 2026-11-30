@@ -88,6 +88,130 @@ describe("RqliteClient", () => {
     })
   })
 
+  describe("response size cap", () => {
+    /** A streamed body of `size` bytes, counting how many chunks were pulled. */
+    function streamed(size: number, status = 200): { response: Response; pulled: () => number } {
+      const chunk = new Uint8Array(1024).fill(120)
+      let sent = 0
+      let pulls = 0
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          pulls++
+          if (sent >= size) {
+            controller.close()
+            return
+          }
+          const next = chunk.subarray(0, Math.min(chunk.byteLength, size - sent))
+          sent += next.byteLength
+          controller.enqueue(next)
+        }
+      })
+      return { response: new Response(body, { status }), pulled: () => pulls }
+    }
+
+    const clientFor = (response: Response, maxResponseBytes?: number): RqliteClient =>
+      new RqliteClient({
+        host: "localhost:4001",
+        clusterDiscovery: false,
+        maxRetries: 0,
+        maxResponseBytes,
+        fetch: vi.fn().mockResolvedValue(response)
+      })
+
+    it("refuses a 200 body past the cap without reading all of it", async () => {
+      const { response, pulled } = streamed(1024 * 1024)
+      const result = await clientFor(response, 4096).status()
+
+      expect(isErr(result)).toBe(true)
+      if (isErr(result)) {
+        expect(result.error).toBeInstanceOf(ConnectionError)
+        expect(result.error.message).toBe("response too large")
+      }
+      expect(pulled()).toBeLessThan(16)
+    })
+
+    it("refuses a body whose Content-Length is past the cap before reading it", async () => {
+      const response = new Response("{}", { headers: { "content-length": "999999" } })
+      const result = await clientFor(response, 4096).status()
+
+      expect(isErr(result) && result.error.message).toBe("response too large")
+    })
+
+    it("reads a body within the cap", async () => {
+      const response = new Response(JSON.stringify({ store: { ready: true } }))
+      const result = await clientFor(response, 4096).status()
+
+      expect(isOk(result) && result.value).toEqual({ store: { ready: true } })
+    })
+
+    it("keeps a non-2xx body out of the message and truncates it on a separate field", async () => {
+      const { response } = streamed(1024 * 1024, 502)
+      const result = await clientFor(response).status()
+
+      expect(isErr(result)).toBe(true)
+      if (isErr(result) && result.error instanceof ConnectionError) {
+        expect(result.error.message).toBe("rqlite returned HTTP 502")
+        expect(result.error.body).toBe("x".repeat(256))
+      }
+    })
+
+    it("leaves body unset for an empty non-2xx response", async () => {
+      const result = await clientFor(new Response("", { status: 500 })).status()
+
+      expect(isErr(result) && result.error instanceof ConnectionError && result.error.body).toBe(
+        undefined
+      )
+    })
+
+    it("refuses a readyz body past the cap", async () => {
+      const { response } = streamed(1024 * 1024)
+      const result = await clientFor(response, 4096).ready()
+
+      expect(isErr(result) && result.error.message).toBe("response too large")
+    })
+
+    it("truncates a non-2xx body from a fetch that gives no body stream", async () => {
+      const fetchMock = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 503,
+        body: null,
+        text: vi.fn().mockResolvedValue("y".repeat(1000)),
+        headers: new Headers()
+      })
+      const client = new RqliteClient({
+        host: "localhost:4001",
+        clusterDiscovery: false,
+        maxRetries: 0,
+        fetch: fetchMock
+      })
+
+      const result = await client.status()
+
+      expect(isErr(result) && result.error instanceof ConnectionError && result.error.body).toBe(
+        "y".repeat(256)
+      )
+    })
+
+    it("refuses a readyz body past the cap from a fetch that gives no body stream", async () => {
+      const fetchMock = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        body: null,
+        text: vi.fn().mockResolvedValue("z".repeat(5000)),
+        headers: new Headers()
+      })
+      const client = new RqliteClient({
+        host: "localhost:4001",
+        clusterDiscovery: false,
+        maxRetries: 0,
+        maxResponseBytes: 4096,
+        fetch: fetchMock
+      })
+
+      expect(isErr(await client.ready())).toBe(true)
+    })
+  })
+
   describe("get and post paths", () => {
     const foreign = [
       "//evil.example/x",

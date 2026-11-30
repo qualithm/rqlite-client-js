@@ -278,6 +278,40 @@ describe("Cluster Discovery", () => {
       expect(fetchMock).toHaveBeenCalledTimes(2)
     })
 
+    it("keeps the peer list when the /nodes body is past the size cap", async () => {
+      const nodesData = {
+        "2": {
+          id: "2",
+          api_addr: "http://localhost:4003",
+          addr: "localhost:4004",
+          leader: true,
+          reachable: true
+        }
+      }
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(createMockResponse(successResponse()))
+        .mockResolvedValueOnce(new Response(JSON.stringify(nodesData) + " ".repeat(8192)))
+        .mockImplementationOnce(networkError)
+        .mockResolvedValueOnce(createMockResponse(successResponse()))
+        .mockResolvedValue(createMockResponse({ ok: false, status: 503 }))
+      vi.stubGlobal("fetch", fetchMock)
+
+      const client = new RqliteClient({
+        host: "localhost:4001",
+        clusterDiscovery: true,
+        maxRetries: 3,
+        retryBaseDelay: 0,
+        maxResponseBytes: 4096
+      })
+
+      await client.execute("INSERT INTO foo VALUES(1)")
+      await vi.runAllTimersAsync()
+      await client.execute("INSERT INTO foo VALUES(2)")
+
+      expect(fetchMock.mock.calls[3]?.[0] as string).toContain("localhost:4001")
+    })
+
     it("aborts discovery request when timeout fires", async () => {
       const fetchMock = vi
         .fn()

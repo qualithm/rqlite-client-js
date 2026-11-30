@@ -108,7 +108,8 @@ describe("Cluster Status", () => {
       const fetchMock = vi.fn().mockResolvedValue({
         ok: true,
         status: 200,
-        text: vi.fn().mockResolvedValue("[Leader]")
+        text: vi.fn().mockResolvedValue("[Leader]"),
+        headers: new Headers()
       })
       vi.stubGlobal("fetch", fetchMock)
       const client = new RqliteClient({ host: "localhost:4001" })
@@ -126,7 +127,8 @@ describe("Cluster Status", () => {
       const fetchMock = vi.fn().mockResolvedValue({
         ok: true,
         status: 200,
-        text: vi.fn().mockResolvedValue("[Not Leader]")
+        text: vi.fn().mockResolvedValue("[Not Leader]"),
+        headers: new Headers()
       })
       vi.stubGlobal("fetch", fetchMock)
       const client = new RqliteClient({ host: "localhost:4001" })
@@ -144,7 +146,8 @@ describe("Cluster Status", () => {
       const fetchMock = vi.fn().mockResolvedValue({
         ok: false,
         status: 503,
-        text: vi.fn().mockResolvedValue("[Not Leader]")
+        text: vi.fn().mockResolvedValue("[Not Leader]"),
+        headers: new Headers()
       })
       vi.stubGlobal("fetch", fetchMock)
       const client = new RqliteClient({ host: "localhost:4001" })
@@ -162,7 +165,8 @@ describe("Cluster Status", () => {
       const fetchMock = vi.fn().mockResolvedValue({
         ok: true,
         status: 200,
-        text: vi.fn().mockResolvedValue("[Leader]")
+        text: vi.fn().mockResolvedValue("[Leader]"),
+        headers: new Headers()
       })
       vi.stubGlobal("fetch", fetchMock)
       const client = new RqliteClient({ host: "localhost:4001" })
@@ -179,7 +183,8 @@ describe("Cluster Status", () => {
       const fetchMock = vi.fn().mockResolvedValue({
         ok: true,
         status: 200,
-        text: vi.fn().mockResolvedValue("[Leader]")
+        text: vi.fn().mockResolvedValue("[Leader]"),
+        headers: new Headers()
       })
       vi.stubGlobal("fetch", fetchMock)
       const client = new RqliteClient({ host: "localhost:4001" })
@@ -196,7 +201,8 @@ describe("Cluster Status", () => {
       const fetchMock = vi.fn().mockResolvedValue({
         ok: false,
         status: 401,
-        text: vi.fn().mockResolvedValue("")
+        text: vi.fn().mockResolvedValue(""),
+        headers: new Headers()
       })
       vi.stubGlobal("fetch", fetchMock)
       const client = new RqliteClient({ host: "localhost:4001" })
@@ -225,7 +231,8 @@ describe("Cluster Status", () => {
       const fetchMock = vi.fn().mockResolvedValue({
         ok: false,
         status: 403,
-        text: vi.fn().mockResolvedValue("")
+        text: vi.fn().mockResolvedValue(""),
+        headers: new Headers()
       })
       vi.stubGlobal("fetch", fetchMock)
       const client = new RqliteClient({ host: "localhost:4001" })
@@ -241,7 +248,8 @@ describe("Cluster Status", () => {
       const fetchMock = vi.fn().mockResolvedValue({
         ok: true,
         status: 200,
-        text: vi.fn().mockResolvedValue("[Leader]")
+        text: vi.fn().mockResolvedValue("[Leader]"),
+        headers: new Headers()
       })
       vi.stubGlobal("fetch", fetchMock)
       const client = new RqliteClient({
