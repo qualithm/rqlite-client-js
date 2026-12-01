@@ -282,7 +282,7 @@ describe("RqliteClient execute", () => {
       })
       const client = createClient()
 
-      await client.execute("INSERT INTO foo VALUES(1)", undefined, { wait: true })
+      await client.execute("INSERT INTO foo VALUES(1)", undefined, { queue: true, wait: true })
 
       const url = fetchMock.mock.calls[0]?.[0] as string
       expect(url).toContain("wait=")

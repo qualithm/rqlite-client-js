@@ -240,7 +240,11 @@ export type ExecuteOptions = CallOptions & {
   transaction?: boolean
   /** Queue the write on the leader (returns immediately). */
   queue?: boolean
-  /** Wait for queued write to be applied before returning. */
+  /**
+   * With `queue`, block until the queue has flushed this write, without confirming that it
+   * succeeded: a failed statement still returns success. Requires `queue`. The server gives up
+   * shortly before the request timeout, which returns a `QueryError` with `outcomeUnknown` set.
+   */
   wait?: boolean
 }
 
