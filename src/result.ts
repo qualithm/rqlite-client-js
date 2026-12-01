@@ -127,13 +127,13 @@ function rowKeys(columns: string[], onDuplicate: DuplicateColumns): string[] {
  * }
  * ```
  */
-export function toRows(
+export function toRows<T extends Record<string, unknown> = Record<string, unknown>>(
   result: {
     columns: string[]
     values: unknown[][]
   },
   options?: ToRowsOptions
-): Record<string, unknown>[] {
+): T[] {
   const { values } = result
   const columns = rowKeys(result.columns, options?.onDuplicate ?? "error")
   return values.map((row) => {
@@ -148,7 +148,7 @@ export function toRows(
         configurable: true
       })
     }
-    return obj
+    return obj as T
   })
 }
 
@@ -173,7 +173,9 @@ export function toRows(
  * }
  * ```
  */
-export function toRowsPaginated(
+// T only names the row type, so callers get typed rows without a cast.
+// eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters
+export function toRowsPaginated<T extends Record<string, unknown> = Record<string, unknown>>(
   page: {
     rows: { columns: string[]; values: unknown[][] }
     offset: number
@@ -183,7 +185,7 @@ export function toRowsPaginated(
   options?: ToRowsOptions
 ): {
   /** Row objects keyed by column name. */
-  rows: Record<string, unknown>[]
+  rows: T[]
   /** The offset of this page (0-based). */
   offset: number
   /** Whether more pages are available after this one. */
@@ -192,7 +194,7 @@ export function toRowsPaginated(
   pageSize: number
 } {
   return {
-    rows: toRows(page.rows, options),
+    rows: toRows<T>(page.rows, options),
     offset: page.offset,
     hasMore: page.hasMore,
     pageSize: page.pageSize

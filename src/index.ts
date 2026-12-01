@@ -43,6 +43,7 @@ export type {
   RqliteLogger,
   SqlStatement,
   SqlValue,
+  Statement,
   TaggedExecuteResult,
   TaggedQueryResult
 } from "./types.js"

@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { RqliteClient } from "../../client"
 import { isOk } from "../../result"
+import type { Statement } from "../../types"
 
 // =============================================================================
 // Helpers
@@ -200,11 +201,9 @@ describe("SQL parameterisation properties", () => {
             const { getBody } = captureFetchBody()
             const client = new RqliteClient({ host: "localhost:4001" })
 
-            const statements = rows.map(([name, id]) => [
-              "INSERT INTO t(name, id) VALUES(?, ?)",
-              name,
-              id
-            ])
+            const statements = rows.map(
+              ([name, id]): Statement => ["INSERT INTO t(name, id) VALUES(?, ?)", name, id]
+            )
             await client.executeBatch(statements)
 
             const body = getBody() as unknown[][]
