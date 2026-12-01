@@ -546,68 +546,83 @@ export class RqliteClient {
    * Failures are silently ignored — discovery is best-effort.
    */
   private refreshPeers(baseUrl: string): void {
+    // Discovery is best effort: any failure keeps the current peer list.
+    this.discoverPeers(baseUrl).catch(() => undefined)
+  }
+
+  /**
+   * Read `/nodes` from `baseUrl` and adopt its reachable API addresses as peers. Credentials come
+   * through the auth provider, like any request, and a 401 re-authenticates once.
+   * @param baseUrl the node that just answered a request
+   */
+  private async discoverPeers(baseUrl: string): Promise<void> {
     const url = buildUrl(baseUrl, "/nodes")
-    const headers: Record<string, string> = {}
-    const auth = this.cachedAuthHeader ?? this.staticAuthHeader
-    if (auth !== undefined) {
-      headers.Authorization = auth
-    }
+    const provider = this.authProvider
+    let auth = provider === undefined ? this.staticAuthHeader : await this.authorization(provider)
 
     const controller = new AbortController()
     const timeoutId = setTimeout(() => {
       controller.abort()
     }, this.defaultTimeout)
-
     const cleanup = linkSignals(controller, this.clientController.signal)
 
-    this.fetchFn(url, {
-      method: "GET",
-      headers,
-      signal: controller.signal,
-      redirect: "manual"
-    })
-      .then(async (response) => {
+    try {
+      let reauthed = false
+      for (;;) {
+        const response = await this.fetchFn(url, {
+          method: "GET",
+          headers: this.requestHeaders(auth, false),
+          signal: controller.signal,
+          redirect: "manual"
+        })
+        const refreshed = await this.maybeReauth(response.status, reauthed)
+        if (refreshed !== undefined) {
+          await discard(response)
+          reauthed = true
+          auth = refreshed
+          continue
+        }
         if (!response.ok) {
           await discard(response)
           return
         }
-        const scheme = this.config.tls === true ? "https" : "http"
-        try {
-          const read = await readJson(response, this.maxResponseBytes, this.parse)
-          if (!read.ok) {
-            return
-          }
-          const nodes = parseNodesResponse(read.value)
-          if (nodes === undefined) {
-            return
-          }
-          const candidates = nodes
-            .flatMap((n) =>
-              n.reachable && n.apiAddr !== undefined && n.apiAddr.length > 0 ? [n.apiAddr] : []
-            )
-            .map((apiAddr) => normaliseBaseUrl(apiAddr, scheme))
-          const discovered = candidates.filter((u) => hasAllowedScheme(u, this.allowedSchemes))
-          const skipped = candidates.filter((u) => !discovered.includes(u))
-          if (skipped.length > 0) {
-            this.logger.warn("peer_skipped_insecure_scheme", { peers: skipped })
-          }
-          if (discovered.length > 0) {
-            // Always keep the primary host first so it's preferred.
-            const primary = this.baseUrl
-            const rest = discovered.filter((u) => u !== primary)
-            this.peers = [primary, ...rest]
-          }
-        } catch {
-          // Ignore parse errors — stale peer list is fine.
+        const read = await readJson(response, this.maxResponseBytes, this.parse)
+        if (read.ok) {
+          this.adoptPeers(read.value)
         }
-      })
-      .catch(() => {
-        // Network error during discovery — silently ignore.
-      })
-      .finally(() => {
-        clearTimeout(timeoutId)
-        cleanup()
-      })
+        return
+      }
+    } finally {
+      clearTimeout(timeoutId)
+      cleanup()
+    }
+  }
+
+  /**
+   * Replace the peer list with the reachable nodes in a `/nodes` body, keeping the primary first.
+   * @param body the parsed `/nodes` body; a malformed one leaves the peers as they are
+   */
+  private adoptPeers(body: unknown): void {
+    const nodes = parseNodesResponse(body)
+    if (nodes === undefined) {
+      return
+    }
+    const scheme = this.config.tls === true ? "https" : "http"
+    const candidates = nodes
+      .flatMap((n) =>
+        n.reachable && n.apiAddr !== undefined && n.apiAddr.length > 0 ? [n.apiAddr] : []
+      )
+      .map((apiAddr) => normaliseBaseUrl(apiAddr, scheme))
+    const discovered = candidates.filter((u) => hasAllowedScheme(u, this.allowedSchemes))
+    const skipped = candidates.filter((u) => !discovered.includes(u))
+    if (skipped.length > 0) {
+      this.logger.warn("peer_skipped_insecure_scheme", { peers: skipped })
+    }
+    if (discovered.length > 0) {
+      const primary = this.baseUrl
+      const rest = discovered.filter((u) => u !== primary)
+      this.peers = [primary, ...rest]
+    }
   }
 
   /** Resolve the `Authorization` header, reusing the cached provider result when present. */
