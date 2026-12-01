@@ -77,11 +77,18 @@ export class ConnectionError extends RqliteError {
    */
   readonly body: string | undefined
 
-  constructor(message: string, options?: ErrorOptions & { url?: string; body?: string }) {
+  /** The HTTP status of a non-2xx response, if the server answered. */
+  readonly status: number | undefined
+
+  constructor(
+    message: string,
+    options?: ErrorOptions & { url?: string; body?: string; status?: number }
+  ) {
     super(message, options)
     this.name = "ConnectionError"
     this.url = options?.url
     this.body = options?.body
+    this.status = options?.status
   }
 
   /** Type-narrowing check for ConnectionError: an instance, or an object with its tag. */
