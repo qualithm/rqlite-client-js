@@ -97,8 +97,8 @@ describe("Cluster Discovery", () => {
         host: "localhost:4001",
         hosts: ["localhost:4003"],
         maxRetries: 2,
-        retryBaseDelay: 0,
-        timeout: 1000
+        retryBaseDelayMs: 0,
+        timeoutMs: 1000
       })
 
       const result = await client.execute("INSERT INTO foo VALUES(1)")
@@ -123,8 +123,8 @@ describe("Cluster Discovery", () => {
         host: "localhost:4001",
         hosts: ["localhost:4001"], // duplicate of primary
         maxRetries: 2,
-        retryBaseDelay: 0,
-        timeout: 100
+        retryBaseDelayMs: 0,
+        timeoutMs: 100
       })
 
       const result = await client.execute("INSERT INTO foo VALUES(1)")
@@ -149,8 +149,8 @@ describe("Cluster Discovery", () => {
         host: "localhost:4001",
         hosts: ["localhost:4003", "localhost:4005"],
         maxRetries: 2,
-        retryBaseDelay: 0,
-        timeout: 100
+        retryBaseDelayMs: 0,
+        timeoutMs: 100
       })
 
       const result = await client.execute("INSERT INTO foo VALUES(1)")
@@ -301,7 +301,7 @@ describe("Cluster Discovery", () => {
         host: "localhost:4001",
         clusterDiscovery: true,
         maxRetries: 3,
-        retryBaseDelay: 0,
+        retryBaseDelayMs: 0,
         maxResponseBytes: 4096
       })
 
@@ -330,7 +330,7 @@ describe("Cluster Discovery", () => {
       const client = new RqliteClient({
         host: "localhost:4001",
         clusterDiscovery: true,
-        timeout: 100
+        timeoutMs: 100
       })
 
       // Should not throw — discovery is fire-and-forget
@@ -382,7 +382,7 @@ describe("Cluster Discovery", () => {
         host: "localhost:4001",
         clusterDiscovery: true,
         maxRetries: 3,
-        retryBaseDelay: 0
+        retryBaseDelayMs: 0
       })
 
       await client.execute("INSERT INTO foo VALUES(1)")
@@ -427,7 +427,7 @@ describe("Cluster Discovery", () => {
         host: "localhost:4001",
         clusterDiscovery: true,
         maxRetries: 3,
-        retryBaseDelay: 0
+        retryBaseDelayMs: 0
       })
 
       await client.execute("INSERT INTO foo VALUES(1)")
@@ -465,8 +465,8 @@ describe("Cluster Discovery", () => {
         hosts: ["localhost:4003", "localhost:4005"],
         clusterDiscovery: false,
         maxRetries: 2,
-        retryBaseDelay: 0,
-        timeout: 100
+        retryBaseDelayMs: 0,
+        timeoutMs: 100
       })
 
       const result = await client.execute("INSERT INTO foo VALUES(1)")
@@ -491,8 +491,8 @@ describe("Cluster Discovery", () => {
         host: "localhost:4001",
         clusterDiscovery: false,
         maxRetries: 2,
-        retryBaseDelay: 0,
-        timeout: 100
+        retryBaseDelayMs: 0,
+        timeoutMs: 100
       })
 
       await client.execute("INSERT INTO foo VALUES(1)")
@@ -510,8 +510,8 @@ describe("Cluster Discovery", () => {
         host: "localhost:4001",
         clusterDiscovery: false,
         maxRetries: 1,
-        retryBaseDelay: 0,
-        timeout: 100
+        retryBaseDelayMs: 0,
+        timeoutMs: 100
       })
 
       const result = await client.execute("INSERT INTO foo VALUES(1)")
@@ -583,7 +583,7 @@ describe("Cluster Discovery", () => {
         tls: true,
         clusterDiscovery: false,
         maxRetries: 2,
-        retryBaseDelay: 0
+        retryBaseDelayMs: 0
       })
 
       const result = await client.execute("INSERT INTO foo VALUES(1)")
@@ -611,7 +611,7 @@ describe("Cluster Discovery", () => {
         host: "localhost:4001",
         tls: true,
         maxRetries: 5,
-        retryBaseDelay: 0,
+        retryBaseDelayMs: 0,
         auth: { username: "admin", password: "secret" },
         logger
       })
@@ -680,7 +680,7 @@ describe("Cluster Discovery", () => {
         host: "localhost:4001",
         tls: true,
         maxRetries: 5,
-        retryBaseDelay: 0
+        retryBaseDelayMs: 0
       })
 
       await client.execute("INSERT INTO foo VALUES(1)")
@@ -730,7 +730,7 @@ describe("Cluster Discovery", () => {
         hosts: ["http://localhost:4003"],
         tls: false,
         maxRetries: 3,
-        retryBaseDelay: 0,
+        retryBaseDelayMs: 0,
         logger
       })
 

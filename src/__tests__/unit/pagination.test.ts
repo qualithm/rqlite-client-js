@@ -312,7 +312,7 @@ describe("RqliteClient queryPaginated", () => {
       pageSize: 10,
       freshness: { freshness: "2s" },
       associative: true,
-      timeout: 5000,
+      timeoutMs: 5000,
       signal: controller.signal
     })) {
       // consume

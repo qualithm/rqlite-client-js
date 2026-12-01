@@ -20,8 +20,9 @@ import type {
   PaginationOptions,
   QueryOptions,
   QueryResult,
+  ReadOptions,
   ReadyResult,
-  RequestOptions as RequestOpts,
+  RequestBatchOptions,
   RequestResult,
   RqliteAuth,
   RqliteAuthProvider,
@@ -39,13 +40,13 @@ import type {
 /** HTTP methods used by the rqlite API. */
 type HttpMethod = "GET" | "POST"
 
-/** Options for a single HTTP request to rqlite. */
-type RequestOptions = {
+/** One HTTP request to rqlite. */
+type HttpCall = {
   method: HttpMethod
   path: string
   body?: unknown
   params?: Record<string, string>
-  timeout?: number
+  timeoutMs?: number
   signal?: AbortSignal
   /**
    * Whether a request that may have reached the server is safe to send again.
@@ -91,7 +92,7 @@ export class RqliteClient {
   private readonly followRedirects: boolean
   private readonly maxRetries: number
   private readonly maxRedirects: number
-  private readonly retryBaseDelay: number
+  private readonly retryBaseDelayMs: number
   private readonly fetchFn: FetchFunction
   private readonly clientController: AbortController
   private readonly clusterDiscovery: boolean
@@ -113,13 +114,13 @@ export class RqliteClient {
     this.allowedSchemes = config.tls === true ? new Set(["https:"]) : new Set(["http:", "https:"])
     this.staticAuthHeader = config.auth ? encodeBasicAuth(config.auth) : undefined
     this.authProvider = config.authProvider
-    this.defaultTimeout = config.timeout ?? 10_000
+    this.defaultTimeout = config.timeoutMs ?? 10_000
     this.maxResponseBytes = config.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES
     this.config = config
     this.followRedirects = config.followRedirects ?? true
     this.maxRetries = config.maxRetries ?? DEFAULT_MAX_RETRIES
     this.maxRedirects = config.maxRedirects ?? DEFAULT_MAX_REDIRECTS
-    this.retryBaseDelay = config.retryBaseDelay ?? DEFAULT_RETRY_BASE_DELAY
+    this.retryBaseDelayMs = config.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY
     this.fetchFn = config.fetch ?? globalThis.fetch
     this.clientController = new AbortController()
     this.clusterDiscovery = config.clusterDiscovery ?? true
@@ -231,7 +232,7 @@ export class RqliteClient {
       body: statements.map(toWire),
       params,
       signal: options?.signal,
-      timeout: options?.timeout,
+      timeoutMs: options?.timeoutMs,
       idempotent: false
     })
     if (!result.ok) {
@@ -296,7 +297,7 @@ export class RqliteClient {
       body: statements.map(toWire),
       params: queryParams,
       signal: options?.signal,
-      timeout: options?.timeout
+      timeoutMs: options?.timeoutMs
     })
     if (!result.ok) {
       return result
@@ -346,8 +347,8 @@ export class RqliteClient {
       if (options?.associative !== undefined) {
         queryOptions.associative = options.associative
       }
-      if (options?.timeout !== undefined) {
-        queryOptions.timeout = options.timeout
+      if (options?.timeoutMs !== undefined) {
+        queryOptions.timeoutMs = options.timeoutMs
       }
       if (options?.signal !== undefined) {
         queryOptions.signal = options.signal
@@ -408,7 +409,7 @@ export class RqliteClient {
    */
   async requestBatch(
     statements: Statement[],
-    options?: RequestOpts
+    options?: RequestBatchOptions
   ): Promise<Result<RequestResult[], RqliteClientError>> {
     const params = withTimings(buildRequestParams(options, this.config), this.config)
     const result = await this.request<RqliteRequestResponse>({
@@ -417,7 +418,7 @@ export class RqliteClient {
       body: statements.map(toWire),
       params,
       signal: options?.signal,
-      timeout: options?.timeout,
+      timeoutMs: options?.timeoutMs,
       // A unified request may carry writes.
       idempotent: false
     })
@@ -663,12 +664,12 @@ export class RqliteClient {
   }
 
   /** Execute an HTTP request against rqlite with redirect following, peer rotation, and retry. */
-  private async request<T>(options: RequestOptions): Promise<Result<T, ClientError>> {
+  private async request<T>(options: HttpCall): Promise<Result<T, ClientError>> {
     if (this._destroyed) {
       return err(new ConnectionError("client is destroyed"))
     }
 
-    const timeout = options.timeout ?? this.defaultTimeout
+    const timeout = options.timeoutMs ?? this.defaultTimeout
 
     // Static credentials resolve without awaiting, so their request path is unchanged.
     const provider = this.authProvider
@@ -701,7 +702,7 @@ export class RqliteClient {
       const headers = this.requestHeaders(auth, options.body !== undefined)
 
       if (attemptCount > 0 && redirectUrl === undefined && lastError !== undefined) {
-        await sleep(jitteredDelay(this.retryBaseDelay, attemptCount - 1))
+        await sleep(jitteredDelay(this.retryBaseDelayMs, attemptCount - 1))
       }
 
       const controller = new AbortController()
@@ -813,7 +814,7 @@ export class RqliteClient {
       const headers = this.requestHeaders(auth, false)
 
       if (attemptCount > 0 && redirectUrl === undefined && lastError !== undefined) {
-        await sleep(jitteredDelay(this.retryBaseDelay, attemptCount - 1))
+        await sleep(jitteredDelay(this.retryBaseDelayMs, attemptCount - 1))
       }
 
       const controller = new AbortController()
@@ -1003,7 +1004,7 @@ function validateConfig(config: RqliteConfig): void {
   for (const [i, seed] of (config.hosts ?? []).entries()) {
     hostPortOf(seed, `hosts[${String(i)}]`)
   }
-  const positive = { timeout: config.timeout, maxResponseBytes: config.maxResponseBytes }
+  const positive = { timeoutMs: config.timeoutMs, maxResponseBytes: config.maxResponseBytes }
   for (const [field, value] of Object.entries(positive)) {
     if (value !== undefined && !(Number.isFinite(value) && value > 0)) {
       throw new ConfigError(`${field} must be a positive finite number, got ${String(value)}`)
@@ -1012,7 +1013,7 @@ function validateConfig(config: RqliteConfig): void {
   const counts = {
     maxRetries: config.maxRetries,
     maxRedirects: config.maxRedirects,
-    retryBaseDelay: config.retryBaseDelay
+    retryBaseDelayMs: config.retryBaseDelayMs
   }
   for (const [field, value] of Object.entries(counts)) {
     if (value !== undefined && !(Number.isInteger(value) && value >= 0)) {
@@ -1306,7 +1307,7 @@ function neverSent(error: unknown): boolean {
 }
 
 /** Whether a failed request may be sent again: always for a read, for a write only if it never left. */
-function retryable(options: RequestOptions, error: unknown): boolean {
+function retryable(options: HttpCall, error: unknown): boolean {
   return options.idempotent !== false || neverSent(error)
 }
 
@@ -1431,12 +1432,27 @@ function buildQueryParams(
   options: QueryOptions | undefined,
   config: RqliteConfig
 ): Record<string, string> | undefined {
+  const params = readParams(options, config)
+  if (options?.associative === true) {
+    params.associative = ""
+  }
+  return Object.keys(params).length > 0 ? params : undefined
+}
+
+/**
+ * The read parameters every reading call sends: the consistency level and freshness, each from the
+ * call or else the client's default.
+ * @param options the call's read options
+ * @param config the client config, for defaults
+ * @returns the query parameters
+ */
+function readParams(
+  options: ReadOptions | undefined,
+  config: RqliteConfig
+): Record<string, string> {
   const level = options?.level ?? config.consistencyLevel
   const freshness = options?.freshness ?? config.freshness
-  const associative = options?.associative
-
   const params: Record<string, string> = {}
-
   if (level !== undefined) {
     params.level = level
   }
@@ -1446,11 +1462,7 @@ function buildQueryParams(
       params.freshness_strict = ""
     }
   }
-  if (associative === true) {
-    params.associative = ""
-  }
-
-  return Object.keys(params).length > 0 ? params : undefined
+  return params
 }
 
 /**
@@ -1503,27 +1515,11 @@ type RqliteRequestResultItem = {
 
 /** Build query parameters for unified request operations. */
 function buildRequestParams(
-  options: RequestOpts | undefined,
+  options: RequestBatchOptions | undefined,
   config: RqliteConfig
 ): Record<string, string> | undefined {
-  const level = options?.level ?? config.consistencyLevel
-  const freshness = options?.freshness ?? config.freshness
-
-  const params: Record<string, string> = {}
-
-  if (options?.transaction === true) {
-    params.transaction = ""
-  }
-  if (level !== undefined) {
-    params.level = level
-  }
-  if (freshness !== undefined) {
-    params.freshness = freshness.freshness
-    if (freshness.freshnessStrict === true) {
-      params.freshness_strict = ""
-    }
-  }
-
+  const params: Record<string, string> = options?.transaction === true ? { transaction: "" } : {}
+  Object.assign(params, readParams(options, config))
   return Object.keys(params).length > 0 ? params : undefined
 }
 

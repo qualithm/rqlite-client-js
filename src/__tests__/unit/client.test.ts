@@ -760,7 +760,7 @@ describe("RqliteClient", () => {
           })
         })
       )
-      const client = new RqliteClient({ host: "localhost:4001", timeout: 100, maxRetries: 0 })
+      const client = new RqliteClient({ host: "localhost:4001", timeoutMs: 100, maxRetries: 0 })
 
       const resultPromise = client.get("/status")
       await vi.advanceTimersByTimeAsync(150)
@@ -817,7 +817,7 @@ describe("RqliteClient", () => {
           })
         })
       )
-      const client = new RqliteClient({ host: "localhost:4001", timeout: 50, maxRetries: 0 })
+      const client = new RqliteClient({ host: "localhost:4001", timeoutMs: 50, maxRetries: 0 })
 
       const resultPromise = client.get("/status")
       await vi.advanceTimersByTimeAsync(60)
