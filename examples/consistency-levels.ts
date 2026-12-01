@@ -22,7 +22,8 @@ async function main(): Promise<void> {
   // Default consistency can be set at client level
   const client = createRqliteClient({
     host: "localhost:4001",
-    consistencyLevel: "weak"
+    consistencyLevel: "weak",
+    timings: true
   })
 
   await client.execute(

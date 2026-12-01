@@ -125,6 +125,17 @@ export type RqliteConfig = {
    * When omitted, nothing is logged.
    */
   logger?: RqliteLogger
+  /**
+   * Decode integers outside `Number`'s safe range (beyond ±2^53 − 1) as `bigint`, so 64-bit
+   * values such as large rowids and nanosecond timestamps read back exactly. Off by default: then
+   * every integer decodes as a `number`, and one beyond the safe range comes back rounded.
+   */
+  bigints?: boolean
+  /**
+   * Ask rqlite for each statement's execution time, reported as `time` on every result. When
+   * off (the default), `time` is `undefined`.
+   */
+  timings?: boolean
 }
 
 /**
@@ -168,7 +179,7 @@ export type FetchFunction = (input: string | URL | Request, init?: RequestInit) 
  * `Date.toISOString()`: an ISO value compares as text against that form and lands on the wrong
  * side of any instant on the same day.
  */
-export type SqlValue = string | number | boolean | null | Uint8Array
+export type SqlValue = string | number | bigint | boolean | null | Uint8Array
 
 /** A parameterised SQL statement. */
 export type SqlStatement = {
@@ -267,20 +278,23 @@ export type QueryResult = {
   types: string[]
   /** Row data as arrays of values (one per row). */
   values: SqlValue[][]
-  /** Server-reported execution time in seconds. */
-  time: number
+  /** Server-reported execution time in seconds; `undefined` unless the client sets `timings`. */
+  time?: number
 }
 
 /**
  * Result of an execute (INSERT/UPDATE/DELETE) operation.
  */
 export type ExecuteResult = {
-  /** Last inserted row ID, if applicable. */
-  lastInsertId: number
+  /**
+   * Last inserted row ID, if applicable. A `bigint` only when the client sets `bigints` and the ID
+   * is beyond `Number`'s safe range.
+   */
+  lastInsertId: number | bigint
   /** Number of rows affected by the operation. */
   rowsAffected: number
-  /** Server-reported execution time in seconds. */
-  time: number
+  /** Server-reported execution time in seconds; `undefined` unless the client sets `timings`. */
+  time?: number
 }
 
 // =============================================================================
