@@ -96,8 +96,8 @@ export type RqliteConfig = {
    * list by calling `/nodes` in the background. On subsequent network failures the
    * client rotates through all known peers rather than retrying a single host.
    *
-   * Set to `false` when a load balancer or Kubernetes service handles node selection,
-   * so the client communicates only with the configured `host`.
+   * Set to `false` when a load balancer or Kubernetes service handles node selection. Seeds in
+   * `hosts` are still tried on failover, so leave `hosts` empty to talk only to `host`.
    */
   clusterDiscovery?: boolean
   /**

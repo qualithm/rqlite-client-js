@@ -451,7 +451,8 @@ describe("Cluster Discovery", () => {
   // ---------------------------------------------------------------------------
 
   describe("clusterDiscovery disabled", () => {
-    it("uses only the primary host even when hosts is provided", async () => {
+    // Seeds stay the failover pool when discovery is off; an empty hosts pins the client to host.
+    it("fails over from host to each seed in order when discovery is off", async () => {
       const fetchMock = vi
         .fn()
         .mockImplementationOnce(networkError)
@@ -471,9 +472,34 @@ describe("Cluster Discovery", () => {
       const result = await client.execute("INSERT INTO foo VALUES(1)")
 
       expect(isErr(result)).toBe(true)
-      // With discovery disabled, seeds are still tried (they are in the initial peer list)
-      // The peer list is built from host + hosts regardless; discovery only controls /nodes refresh.
-      expect(fetchMock).toHaveBeenCalledTimes(3)
+      expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+        "http://localhost:4001/db/execute",
+        "http://localhost:4003/db/execute",
+        "http://localhost:4005/db/execute"
+      ])
+    })
+
+    it("talks only to host when discovery is off and hosts is empty", async () => {
+      const fetchMock = vi
+        .fn()
+        .mockImplementationOnce(networkError)
+        .mockImplementationOnce(networkError)
+        .mockImplementationOnce(networkError)
+      vi.stubGlobal("fetch", fetchMock)
+
+      const client = new RqliteClient({
+        host: "localhost:4001",
+        clusterDiscovery: false,
+        maxRetries: 2,
+        retryBaseDelay: 0,
+        timeout: 100
+      })
+
+      await client.execute("INSERT INTO foo VALUES(1)")
+
+      expect(new Set(fetchMock.mock.calls.map(([url]) => String(url)))).toEqual(
+        new Set(["http://localhost:4001/db/execute"])
+      )
     })
 
     it("returns error after maxRetries when all peers fail", async () => {
