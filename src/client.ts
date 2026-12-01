@@ -1463,12 +1463,13 @@ function readParams(
   config: RqliteConfig
 ): Record<string, string> {
   const level = options?.level ?? config.consistencyLevel
-  const freshness = options?.freshness ?? config.freshness
+  const freshness = options?.freshness === undefined ? config.freshness : options.freshness
   const params: Record<string, string> = {}
   if (level !== undefined) {
     params.level = level
   }
-  if (freshness !== undefined) {
+  // rqlite checks freshness only on reads at `none`; every other level ignores it.
+  if (level === "none" && freshness !== undefined && freshness !== null) {
     params.freshness = freshness.freshness
     if (freshness.freshnessStrict === true) {
       params.freshness_strict = ""

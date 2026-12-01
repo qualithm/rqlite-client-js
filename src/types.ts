@@ -81,7 +81,7 @@ export type RqliteConfig = {
   maxResponseBytes?: number
   /** Default consistency level for queries. */
   consistencyLevel?: ConsistencyLevel
-  /** Default freshness options for stale reads. */
+  /** Default freshness options for stale reads, sent only when a read's level is `none`. */
   freshness?: FreshnessOptions
   /** Automatically follow leader redirects (HTTP 301/307). Defaults to `true`. */
   followRedirects?: boolean
@@ -227,8 +227,11 @@ export type CallOptions = {
 export type ReadOptions = {
   /** Read consistency level (overrides client default). */
   level?: ConsistencyLevel
-  /** Freshness options for stale reads (only applies with `none` consistency). */
-  freshness?: FreshnessOptions
+  /**
+   * Freshness options for stale reads, sent only at `none` consistency. `null` clears the
+   * client's default for this call.
+   */
+  freshness?: FreshnessOptions | null
 }
 
 /** Options for execute (write) operations. */
