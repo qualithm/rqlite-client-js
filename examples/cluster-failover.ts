@@ -29,7 +29,7 @@ async function main(): Promise<void> {
     followRedirects: true, // default
     clusterDiscovery: true, // default
     maxRetries: 5,
-    retryBaseDelay: 200
+    retryBaseDelayMs: 200
   })
 
   // Check if the node is ready
@@ -86,7 +86,7 @@ async function main(): Promise<void> {
   const lbClient = createRqliteClient({
     host: "my-rqlite-lb:4001",
     clusterDiscovery: false,
-    timeout: 5000
+    timeoutMs: 5000
   })
   const lbReady = await lbClient.ready()
   console.log(`  Load balancer ready: ${String(lbReady.ok ? lbReady.value.ready : false)}`)
@@ -97,8 +97,8 @@ async function main(): Promise<void> {
     host: "localhost:9999",
     hosts: ["localhost:9998", "localhost:9997"],
     maxRetries: 2,
-    retryBaseDelay: 100,
-    timeout: 1000
+    retryBaseDelayMs: 100,
+    timeoutMs: 1000
   })
   const fail = await unreachable.query("SELECT 1")
   if (!fail.ok && ConnectionError.isError(fail.error)) {

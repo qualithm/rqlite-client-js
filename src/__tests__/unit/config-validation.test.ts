@@ -20,16 +20,16 @@ describe("config validation", () => {
     ["host", { host: "user@h:4001" }],
     ["hosts[1]", { hosts: ["localhost:4003", "seed"] }],
     ["hosts[0]", { hosts: [42 as unknown as string] }],
-    ["timeout", { timeout: 0 }],
-    ["timeout", { timeout: -1 }],
-    ["timeout", { timeout: Number.NaN }],
-    ["timeout", { timeout: Number.POSITIVE_INFINITY }],
+    ["timeoutMs", { timeoutMs: 0 }],
+    ["timeoutMs", { timeoutMs: -1 }],
+    ["timeoutMs", { timeoutMs: Number.NaN }],
+    ["timeoutMs", { timeoutMs: Number.POSITIVE_INFINITY }],
     ["maxResponseBytes", { maxResponseBytes: 0 }],
     ["maxRetries", { maxRetries: -1 }],
     ["maxRetries", { maxRetries: 1.5 }],
     ["maxRedirects", { maxRedirects: -2 }],
-    ["retryBaseDelay", { retryBaseDelay: 0.5 }],
-    ["retryBaseDelay", { retryBaseDelay: -100 }]
+    ["retryBaseDelayMs", { retryBaseDelayMs: 0.5 }],
+    ["retryBaseDelayMs", { retryBaseDelayMs: -100 }]
   ] as [string, Partial<RqliteConfig>][])("rejects a bad %s", (field, config) => {
     expect(() => build(config)).toThrow(ConfigError)
     expect(() => build(config)).toThrow(field)
@@ -70,7 +70,7 @@ describe("config validation", () => {
     { host: "rqlite.example.com:4001", tls: true },
     { host: "[::1]:4001" },
     { host: "10.0.0.1:4001", hosts: ["10.0.0.2:4001", "http://10.0.0.3:4001"] },
-    { timeout: 1, maxRetries: 0, maxRedirects: 0, retryBaseDelay: 0, maxResponseBytes: 1 }
+    { timeoutMs: 1, maxRetries: 0, maxRedirects: 0, retryBaseDelayMs: 0, maxResponseBytes: 1 }
   ] as Partial<RqliteConfig>[])("accepts a valid config %#", (config) => {
     expect(() => build(config)).not.toThrow()
   })

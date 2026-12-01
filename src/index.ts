@@ -24,6 +24,7 @@ export { createRqliteClient, RqliteClient } from "./client.js"
 
 // Types
 export type {
+  CallOptions,
   ClusterNode,
   ConsistencyLevel,
   ExecuteOptions,
@@ -34,8 +35,9 @@ export type {
   PaginationOptions,
   QueryOptions,
   QueryResult,
+  ReadOptions,
   ReadyResult,
-  RequestOptions,
+  RequestBatchOptions,
   RequestResult,
   RqliteAuth,
   RqliteAuthProvider,

@@ -48,7 +48,7 @@ async function main(): Promise<void> {
 
   // --- Timeout: per-request timeout override ---
   console.log("\n--- Per-request timeout ---")
-  const quick = await client.query("SELECT 1", undefined, { timeout: 5000 })
+  const quick = await client.query("SELECT 1", undefined, { timeoutMs: 5000 })
   if (quick.ok) {
     console.log(`  Query completed within timeout (time: ${String(quick.value.time)}s)`)
   }

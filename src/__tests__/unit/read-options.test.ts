@@ -1,0 +1,90 @@
+import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest"
+
+import { RqliteClient } from "../../client"
+import type {
+  CallOptions,
+  ExecuteOptions,
+  QueryOptions,
+  ReadOptions,
+  RequestBatchOptions,
+  RqliteConfig
+} from "../../types"
+
+// qualithm/pm#4904: durations carry their unit, and every reading call builds its read parameters
+// the same way.
+
+describe("option names", () => {
+  it("names durations in milliseconds", () => {
+    expectTypeOf<RqliteConfig>().toHaveProperty("timeoutMs")
+    expectTypeOf<RqliteConfig>().toHaveProperty("retryBaseDelayMs")
+    expectTypeOf<RqliteConfig>().not.toHaveProperty("timeout")
+    expectTypeOf<RqliteConfig>().not.toHaveProperty("retryBaseDelay")
+    expectTypeOf<ExecuteOptions>().toExtend<CallOptions>()
+    expectTypeOf<QueryOptions>().toExtend<CallOptions & ReadOptions>()
+    expectTypeOf<RequestBatchOptions>().toExtend<CallOptions & ReadOptions>()
+    expectTypeOf<QueryOptions>().not.toHaveProperty("timeout")
+  })
+})
+
+describe("read parameters", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  function capture(): string[] {
+    const urls: string[] = []
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        urls.push(url)
+        return Promise.resolve(
+          new Response('{"results":[{"columns":["x"],"types":["integer"],"values":[]}]}')
+        )
+      })
+    )
+    return urls
+  }
+
+  const read: ReadOptions = { level: "none", freshness: { freshness: "5s", freshnessStrict: true } }
+
+  function readParams(url: string): string {
+    const params = new URL(url).searchParams
+    return ["level", "freshness", "freshness_strict"]
+      .map((key) => `${key}=${params.get(key) ?? "-"}`)
+      .join("&")
+  }
+
+  it("serialises level and freshness the same for query, request and paginated calls", async () => {
+    const urls = capture()
+    const client = new RqliteClient({ host: "localhost:4001", clusterDiscovery: false })
+
+    await client.query("SELECT x FROM t", undefined, read)
+    await client.requestBatch([["SELECT x FROM t"]], read)
+    for await (const page of client.queryPaginated("SELECT x FROM t ORDER BY x", [], {
+      pageSize: 10,
+      ...read
+    })) {
+      expect(page.hasMore).toBe(false)
+    }
+
+    expect(urls.map(readParams)).toEqual([
+      "level=none&freshness=5s&freshness_strict=",
+      "level=none&freshness=5s&freshness_strict=",
+      "level=none&freshness=5s&freshness_strict="
+    ])
+  })
+
+  it("falls back to the client's defaults for every reading call", async () => {
+    const urls = capture()
+    const client = new RqliteClient({
+      host: "localhost:4001",
+      clusterDiscovery: false,
+      consistencyLevel: "strong"
+    })
+
+    await client.query("SELECT 1")
+    await client.requestBatch([["SELECT 1"]])
+
+    expect(urls.map((url) => new URL(url).searchParams.get("level"))).toEqual(["strong", "strong"])
+  })
+})

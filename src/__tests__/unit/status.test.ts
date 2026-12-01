@@ -274,7 +274,7 @@ describe("Cluster Status", () => {
           })
         })
       )
-      const client = new RqliteClient({ host: "localhost:4001", timeout: 50, maxRetries: 0 })
+      const client = new RqliteClient({ host: "localhost:4001", timeoutMs: 50, maxRetries: 0 })
 
       const resultPromise = client.ready()
       await vi.advanceTimersByTimeAsync(60)
