@@ -9,7 +9,7 @@ import {
   QueryError,
   type RqliteClientError
 } from "./errors.js"
-import { parseLosslessJson, stringifyJson } from "./json.js"
+import { IllFormedStringError, parseLosslessJson, stringifyJson } from "./json.js"
 import { err, ok, type Result } from "./result.js"
 import type {
   ClusterNode,
@@ -1239,6 +1239,11 @@ function encodeBody(body: unknown): Result<string | undefined, QueryError> {
   try {
     return ok(stringifyJson(body))
   } catch (error) {
+    if (error instanceof IllFormedStringError) {
+      return err(
+        new QueryError("statement has a string that is not well-formed utf-16", { cause: error })
+      )
+    }
     return err(new QueryError("statements cannot be encoded as json", { cause: error }))
   }
 }

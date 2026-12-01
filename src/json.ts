@@ -32,6 +32,7 @@ export function parseLosslessJson(text: string): unknown {
  * a JSON number with a fractional part.
  * @param value the value to encode
  * @returns the JSON text
+ * @throws {IllFormedStringError} when a string holds a lone UTF-16 surrogate
  * @throws {TypeError} when the value can't be encoded, such as a circular structure
  */
 export function stringifyJson(value: unknown): string {
@@ -64,6 +65,9 @@ function markExact(value: unknown, marker: string, seen: Set<object>): unknown {
   if (value instanceof SqlReal) {
     return `${marker}${value.toJSONText()}`
   }
+  if (typeof value === "string") {
+    return wellFormed(value)
+  }
   if (typeof value !== "object" || value === null || seen.has(value)) {
     return value
   }
@@ -75,10 +79,34 @@ function markExact(value: unknown, marker: string, seen: Set<object>): unknown {
   const marked = Array.isArray(value)
     ? value.map((item: unknown) => markExact(item, marker, seen))
     : Object.fromEntries(
-        Object.entries(value).map(([key, item]) => [key, markExact(item, marker, seen)])
+        Object.entries(value).map(([key, item]) => [wellFormed(key), markExact(item, marker, seen)])
       )
   seen.delete(value)
   return marked
+}
+
+/** A string holding a lone UTF-16 surrogate, which JSON can only carry as U+FFFD. */
+export class IllFormedStringError extends TypeError {
+  constructor() {
+    super("string is not well-formed utf-16")
+    this.name = "IllFormedStringError"
+  }
+}
+
+// Under the `u` flag a paired surrogate is one code point, so this matches only a lone one.
+const LONE_SURROGATE = /\p{Cs}/u
+
+/**
+ * Pass a well-formed string through.
+ * @param text the string to check
+ * @returns the same string
+ * @throws {IllFormedStringError} when the string holds a lone surrogate
+ */
+function wellFormed(text: string): string {
+  if (LONE_SURROGATE.test(text)) {
+    throw new IllFormedStringError()
+  }
+  return text
 }
 
 class LosslessParser {
