@@ -48,10 +48,15 @@ export type MockClientCall = {
 export type MockRqliteClient = {
   /** The mock client instance with the same method signatures as `RqliteClient`. */
   client: {
+    /** Record the call and return the execute result or error that was set. */
     execute: (sql: string, params?: SqlValue[]) => Promise<Result<ExecuteResult, RqliteClientError>>
+    /** Record the call and return the query result or error that was set. */
     query: (sql: string, params?: SqlValue[]) => Promise<Result<QueryResult, RqliteClientError>>
+    /** Record the call and return the status result or error that was set. */
     status: () => Promise<Result<Record<string, unknown>, RqliteClientError>>
+    /** Record the call and return the ready result or error that was set. */
     ready: () => Promise<Result<ReadyResult, RqliteClientError>>
+    /** Record the call and return the nodes result or error that was set. */
     nodes: () => Promise<Result<ClusterNode[], RqliteClientError>>
   }
   /** Recorded calls to the mock client. */
@@ -177,10 +182,22 @@ function deepFreeze<T>(value: T): T {
 // Test Fixtures
 // ============================================================================
 
+/** The shape of {@link testFixtures}. */
+export type TestFixtures = {
+  /** A typical execute result for a single INSERT. */
+  readonly executeResult: ExecuteResult
+  /** A typical query result with columns and rows. */
+  readonly queryResult: QueryResult
+  /** An empty query result (no rows matched). */
+  readonly emptyQueryResult: QueryResult
+  /** A typical cluster node entry. */
+  readonly clusterNode: ClusterNode
+}
+
 /**
  * Common test fixtures for rqlite responses. Frozen: copy one before changing it.
  */
-export const testFixtures = deepFreeze({
+export const testFixtures: TestFixtures = deepFreeze({
   /** A typical execute result for a single INSERT. */
   executeResult: {
     lastInsertId: 1,
