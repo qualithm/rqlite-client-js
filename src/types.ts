@@ -160,7 +160,14 @@ export type FetchFunction = (input: string | URL | Request, init?: RequestInit) 
 // SQL Values
 // =============================================================================
 
-/** A value that can be bound to a parameterised SQL statement. */
+/**
+ * A value that can be bound to a parameterised SQL statement.
+ *
+ * There is no date type. SQLite's date functions (`datetime('now')` and the rest) produce and
+ * compare UTC text in `YYYY-MM-DD HH:MM:SS` form, so bind a time in that form, never
+ * `Date.toISOString()`: an ISO value compares as text against that form and lands on the wrong
+ * side of any instant on the same day.
+ */
 export type SqlValue = string | number | boolean | null | Uint8Array
 
 /** A parameterised SQL statement. */
