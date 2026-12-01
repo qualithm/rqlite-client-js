@@ -25,11 +25,11 @@ const CONFIG_ERROR_TAG = "ConfigError" as const
 
 /** Every tag an error from this package carries. */
 export type RqliteErrorTag =
-  | typeof RQLITE_ERROR_TAG
-  | typeof CONNECTION_ERROR_TAG
-  | typeof QUERY_ERROR_TAG
-  | typeof AUTHENTICATION_ERROR_TAG
-  | typeof CONFIG_ERROR_TAG
+  | "RqliteError"
+  | "ConnectionError"
+  | "QueryError"
+  | "AuthenticationError"
+  | "ConfigError"
 
 const ERROR_TAGS: ReadonlySet<unknown> = new Set<RqliteErrorTag>([
   RQLITE_ERROR_TAG,
