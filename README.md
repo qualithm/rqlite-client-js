@@ -271,6 +271,12 @@ if (result.ok) {
 }
 ```
 
+Alias join columns that share a name (`SELECT a.id AS a_id, b.id AS b_id …`). SQLite reports bare
+names, so an unaliased `SELECT *` over a join repeats them, and `toRows()` throws a
+`DuplicateColumnError` naming them rather than silently keep only the last value. Pass
+`{ onDuplicate: "suffix" }` to name the later ones `id_2`, `id_3`, … instead, or
+`{ onDuplicate: "last" }` for the old behaviour.
+
 #### Paginated Queries
 
 Use `queryPaginated()` to iterate over large result sets in bounded-memory pages. It appends

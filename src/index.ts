@@ -5,7 +5,7 @@
  */
 
 // Result
-export type { Err, Ok, Result } from "./result.js"
+export type { DuplicateColumns, Err, Ok, Result, ToRowsOptions } from "./result.js"
 export { err, isErr, isOk, ok, toRows, toRowsPaginated } from "./result.js"
 
 // Errors
@@ -14,6 +14,7 @@ export {
   AuthenticationError,
   ConfigError,
   ConnectionError,
+  DuplicateColumnError,
   QueryError,
   RqliteError
 } from "./errors.js"
