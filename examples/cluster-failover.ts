@@ -56,7 +56,9 @@ async function main(): Promise<void> {
     for (const node of nodes.value) {
       const role = node.leader ? "leader" : "follower"
       const status = node.reachable ? "reachable" : "unreachable"
-      console.log(`  ${node.id} (${role}, ${status}) — ${node.apiAddr}`)
+      console.log(
+        `  ${node.id ?? node.addr} (${role}, ${status}) — ${node.apiAddr ?? node.error ?? "no address"}`
+      )
     }
   } else {
     console.log(`  Failed to list nodes: ${nodes.error.message}`)

@@ -497,10 +497,10 @@ export class RqliteClient {
   }
 
   /**
-   * List all nodes in the rqlite cluster.
+   * List the cluster's voting nodes, or every node with `nonvoters: true`.
    *
-   * Calls the `/nodes` endpoint and returns typed node information including
-   * leader status and reachability.
+   * Calls the `/nodes` endpoint and returns each node's leader status, reachability and, for a
+   * node that can't be reached, the error. Such a node may have no `apiAddr`.
    *
    * @example
    * ```ts
@@ -569,8 +569,10 @@ export class RqliteClient {
             return
           }
           const candidates = nodes
-            .filter((n) => n.reachable && n.apiAddr.length > 0)
-            .map((n) => normaliseBaseUrl(n.apiAddr, scheme))
+            .flatMap((n) =>
+              n.reachable && n.apiAddr !== undefined && n.apiAddr.length > 0 ? [n.apiAddr] : []
+            )
+            .map((apiAddr) => normaliseBaseUrl(apiAddr, scheme))
           const discovered = candidates.filter((u) => hasAllowedScheme(u, this.allowedSchemes))
           const skipped = candidates.filter((u) => !discovered.includes(u))
           if (skipped.length > 0) {
@@ -1681,12 +1683,16 @@ function resultItems<Item>(
 
 /** Raw node object from rqlite's `/nodes` endpoint. */
 type RqliteNodeItem = {
-  id: string
-  api_addr: string
+  id?: string
+  api_addr?: string
   addr: string
+  voter?: boolean
   leader: boolean
   reachable: boolean
+  version?: string
+  error?: string
   time?: number
+  time_s?: string
 }
 
 /** Raw response from rqlite's `/nodes` endpoint. */
@@ -1696,7 +1702,7 @@ type RqliteNodesResponse = Record<string, RqliteNodeItem>
  * Map a raw `/nodes` response to typed nodes.
  * @param raw the parsed JSON body
  * @returns the nodes, or undefined when the body is not an object of node objects, each with a
- *   string `api_addr` and a boolean `reachable`
+ *   boolean `reachable` and, if present, a string `api_addr`
  */
 function parseNodesResponse(raw: unknown): ClusterNode[] | undefined {
   if (!isRecord(raw) || Array.isArray(raw)) {
@@ -1705,7 +1711,9 @@ function parseNodesResponse(raw: unknown): ClusterNode[] | undefined {
   const values = Object.values(raw)
   const wellFormed = values.every(
     (node) =>
-      isRecord(node) && typeof node.api_addr === "string" && typeof node.reachable === "boolean"
+      isRecord(node) &&
+      (node.api_addr === undefined || typeof node.api_addr === "string") &&
+      typeof node.reachable === "boolean"
   )
   if (!wellFormed) {
     return undefined
@@ -1714,8 +1722,12 @@ function parseNodesResponse(raw: unknown): ClusterNode[] | undefined {
     id: node.id,
     apiAddr: node.api_addr,
     addr: node.addr,
+    voter: node.voter !== false,
     leader: node.leader,
     reachable: node.reachable,
-    time: node.time
+    version: node.version,
+    error: node.error,
+    time: node.time,
+    timeS: node.time_s
   }))
 }
