@@ -22,6 +22,7 @@ const CONNECTION_ERROR_TAG = "ConnectionError" as const
 const QUERY_ERROR_TAG = "QueryError" as const
 const AUTHENTICATION_ERROR_TAG = "AuthenticationError" as const
 const CONFIG_ERROR_TAG = "ConfigError" as const
+const DUPLICATE_COLUMN_ERROR_TAG = "DuplicateColumnError" as const
 
 /** Every tag an error from this package carries. */
 export type RqliteErrorTag =
@@ -30,13 +31,15 @@ export type RqliteErrorTag =
   | "QueryError"
   | "AuthenticationError"
   | "ConfigError"
+  | "DuplicateColumnError"
 
 const ERROR_TAGS: ReadonlySet<unknown> = new Set<RqliteErrorTag>([
   RQLITE_ERROR_TAG,
   CONNECTION_ERROR_TAG,
   QUERY_ERROR_TAG,
   AUTHENTICATION_ERROR_TAG,
-  CONFIG_ERROR_TAG
+  CONFIG_ERROR_TAG,
+  DUPLICATE_COLUMN_ERROR_TAG
 ])
 
 /** The `tag` of an object, if it has one. */
@@ -146,6 +149,29 @@ export class ConfigError extends RqliteError {
   /** Type-narrowing check for ConfigError: an instance, or an object with its tag. */
   static override isError(value: unknown): value is ConfigError {
     return value instanceof ConfigError || tagOf(value) === CONFIG_ERROR_TAG
+  }
+}
+
+/**
+ * Error thrown by `toRows` and `toRowsPaginated` when a result has two columns with the same name,
+ * so a keyed row would silently keep only the last. Alias the columns in the SQL.
+ */
+export class DuplicateColumnError extends RqliteError {
+  /** Discriminant tag — always `"DuplicateColumnError"`. */
+  override readonly tag = DUPLICATE_COLUMN_ERROR_TAG
+
+  /** Each column name that appears more than once. */
+  readonly columns: string[]
+
+  constructor(columns: string[], options?: ErrorOptions) {
+    super(`duplicate column name ${columns.join(", ")} in result; alias it`, options)
+    this.name = "DuplicateColumnError"
+    this.columns = columns
+  }
+
+  /** Type-narrowing check for DuplicateColumnError: an instance, or an object with its tag. */
+  static override isError(value: unknown): value is DuplicateColumnError {
+    return value instanceof DuplicateColumnError || tagOf(value) === DUPLICATE_COLUMN_ERROR_TAG
   }
 }
 
