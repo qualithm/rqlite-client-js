@@ -233,6 +233,12 @@ import { real } from "@qualithm/rqlite-client"
 await client.query("SELECT ? / 2", [real(3)]) // 1.5
 ```
 
+#### Strings
+
+A string parameter must be well-formed UTF-16. One holding a lone surrogate, such as half of an
+emoji cut by `slice()`, returns a `QueryError` before any request is sent, since the server would
+store it as U+FFFD. Check a string with `isWellFormed()` or repair it with `toWellFormed()`.
+
 #### Dates
 
 A bound value has no date type. SQLite's date functions produce and compare UTC text in
