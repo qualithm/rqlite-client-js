@@ -19,7 +19,8 @@ dependencies — uses native `fetch`.
 - **Cluster discovery** — automatic peer discovery via `/nodes`; rotates through all peers on
   failure
 - **Multi-host seeds** — supply additional seed nodes for bootstrapping via `hosts`
-- **Retry with backoff** — configurable exponential backoff
+- **Retry with backoff** — configurable exponential backoff; writes are resent only when they never
+  left (see [Retries and Idempotency](#retries-and-idempotency))
 - **Authentication** — HTTP basic auth, static or resolved on demand for rotating credentials
 - **TLS & mTLS** — HTTPS via native fetch; custom `fetch` injection for client certificates
 - **Cluster inspection** — node status, readiness, and cluster listing
@@ -272,13 +273,19 @@ if (result.ok) {
 
 #### Paginated Queries
 
-Use `queryPaginated()` to iterate over large result sets in bounded-memory pages. It automatically
-appends `LIMIT`/`OFFSET` to your SQL and yields pages via an async generator:
+Use `queryPaginated()` to iterate over large result sets in bounded-memory pages. It appends
+` LIMIT ? OFFSET ?` to your SQL and yields pages via an async generator, so:
+
+- order by a unique key: without `ORDER BY`, SQLite guarantees no row order, and rows can be skipped
+  or repeated between pages
+- don't end the SQL with its own `LIMIT` or a `;`
+- for very large tables, prefer keyset pagination (`WHERE id > ? ORDER BY id LIMIT ?`), which
+  doesn't rescan the skipped rows
 
 ```ts
 import { toRowsPaginated } from "@qualithm/rqlite-client"
 
-for await (const page of client.queryPaginated("SELECT * FROM large_table", [], {
+for await (const page of client.queryPaginated("SELECT * FROM large_table ORDER BY id", [], {
   pageSize: 100
 })) {
   console.log(page.rows.values.length, page.hasMore, page.offset)
@@ -292,7 +299,7 @@ for await (const page of client.queryPaginated("SELECT * FROM large_table", [], 
 You can also start from a custom offset:
 
 ```ts
-for await (const page of client.queryPaginated("SELECT * FROM large_table", [], {
+for await (const page of client.queryPaginated("SELECT * FROM large_table ORDER BY id", [], {
   pageSize: 50,
   offset: 200
 })) {
@@ -353,6 +360,21 @@ if (nodes.ok) {
 const status = await client.status()
 ```
 
+### Retries and Idempotency
+
+On a transient failure (a refused or reset connection, a timeout, a leader election) the client
+retries with jittered exponential backoff, up to `maxRetries`, moving to the next known peer each
+time:
+
+- **Reads** (`query`, `queryBatch`, `status` and the like) are resent on any transient failure.
+- **Writes** (`execute`, `executeBatch`, `requestBatch`) are resent only when the request provably
+  never reached a server, such as a refused connection or an unresolvable host.
+
+A write that fails with a `ConnectionError` after it may have reached the server (a timeout, a
+dropped connection) has an unknown outcome: it may have been applied. So is a `QueryError` with
+`outcomeUnknown` set. Don't blindly retry either: make the write idempotent (`INSERT OR IGNORE`, an
+upsert keyed on a unique value), or read back to check before resending.
+
 ### Error Handling
 
 All operations return `Result<T, RqliteClientError>` — no exceptions are thrown in normal operation.
@@ -379,6 +401,27 @@ if (!result.ok) {
     console.log("auth failed:", error.message)
   }
 }
+```
+
+### Testing with the Mock Client
+
+`@qualithm/rqlite-client/testing` provides a mock client that records calls and returns results you
+set, plus frozen `testFixtures`. Each call returns a fresh copy, so one test's mutation never
+reaches another.
+
+```ts
+import { ConnectionError, err } from "@qualithm/rqlite-client"
+import { createMockClient, testFixtures } from "@qualithm/rqlite-client/testing"
+
+const mock = createMockClient()
+mock.setQueryResult(testFixtures.queryResult)
+
+const result = await mock.client.query("SELECT * FROM users WHERE id = ?", [1])
+// result.ok → true; mock.calls → [{ method: "query", sql: "SELECT …", params: [1] }]
+
+mock.setError(err(new ConnectionError("down")))
+const failed = await mock.client.execute("INSERT INTO users(name) VALUES(?)", ["Bob"])
+// failed.ok → false
 ```
 
 ## API Reference
