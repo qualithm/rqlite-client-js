@@ -19,7 +19,7 @@ import { createRqliteClient } from "@qualithm/rqlite-client"
 async function main(): Promise<void> {
   console.log("=== Client Lifecycle ===\n")
 
-  const client = createRqliteClient({ host: "localhost:4001" })
+  const client = createRqliteClient({ host: "localhost:4001", timings: true })
 
   // --- Server version ---
   console.log("--- Server version ---")

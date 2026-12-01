@@ -19,7 +19,7 @@ let client: RqliteClient
 beforeAll(async () => {
   startRqlite()
   await waitForReady()
-  client = new RqliteClient({ host: getRqliteHost() })
+  client = new RqliteClient({ host: getRqliteHost(), timings: true })
 }, 60_000)
 
 afterAll(() => {

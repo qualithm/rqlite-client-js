@@ -9,6 +9,7 @@ import {
   QueryError,
   type RqliteError
 } from "./errors.js"
+import { parseLosslessJson, stringifyJson } from "./json.js"
 import { err, ok, type Result } from "./result.js"
 import type {
   ClusterNode,
@@ -93,6 +94,8 @@ export class RqliteClient {
   private readonly clientController: AbortController
   private readonly clusterDiscovery: boolean
   private readonly logger: RqliteLogger
+  /** Decodes response bodies; `undefined` for the native `JSON.parse`. */
+  private readonly parse: JsonParser | undefined
   /** Ordered list of known peer base URLs. The primary host is always first. */
   private peers: string[]
   private _destroyed = false
@@ -118,6 +121,7 @@ export class RqliteClient {
     this.clientController = new AbortController()
     this.clusterDiscovery = config.clusterDiscovery ?? true
     this.logger = config.logger ?? NOOP_LOGGER
+    this.parse = config.bigints === true ? parseLosslessJson : undefined
     this.peers = buildPeerList(scheme, config.host, config.hosts, this.allowedSchemes)
   }
 
@@ -217,7 +221,7 @@ export class RqliteClient {
     statements: unknown[],
     options?: ExecuteOptions
   ): Promise<Result<ExecuteResult[], RqliteError>> {
-    const params = buildExecuteParams(options)
+    const params = withTimings(buildExecuteParams(options), this.config)
     const result = await this.request<RqliteExecuteResponse>({
       method: "POST",
       path: "/db/execute",
@@ -282,7 +286,7 @@ export class RqliteClient {
     statements: unknown[],
     options?: QueryOptions
   ): Promise<Result<QueryResult[], RqliteError>> {
-    const queryParams = buildQueryParams(options, this.config)
+    const queryParams = withTimings(buildQueryParams(options, this.config), this.config)
     const result = await this.request<RqliteQueryResponse>({
       method: "POST",
       path: "/db/query",
@@ -403,7 +407,7 @@ export class RqliteClient {
     statements: unknown[],
     options?: RequestOpts
   ): Promise<Result<RequestResult[], RqliteError>> {
-    const params = buildRequestParams(options, this.config)
+    const params = withTimings(buildRequestParams(options, this.config), this.config)
     const result = await this.request<RqliteRequestResponse>({
       method: "POST",
       path: "/db/request",
@@ -550,7 +554,7 @@ export class RqliteClient {
         }
         const scheme = this.config.tls === true ? "https" : "http"
         try {
-          const read = await readJson(response, this.maxResponseBytes)
+          const read = await readJson(response, this.maxResponseBytes, this.parse)
           if (!read.ok) {
             return
           }
@@ -666,7 +670,11 @@ export class RqliteClient {
     const provider = this.authProvider
     let auth = provider === undefined ? this.staticAuthHeader : await this.authorization(provider)
 
-    const bodyStr = options.body !== undefined ? JSON.stringify(options.body) : undefined
+    const encoded = encodeBody(options.body)
+    if (!encoded.ok) {
+      return encoded
+    }
+    const bodyStr = encoded.value
     let lastError: ClientError | undefined
     let redirects = 0
 
@@ -728,7 +736,7 @@ export class RqliteClient {
           continue
         }
 
-        const result = await handleResponse<T>(response, url, this.maxResponseBytes)
+        const result = await handleResponse<T>(response, url, this.maxResponseBytes, this.parse)
 
         // On success, trigger background peer discovery (once only).
         if (result.ok) {
@@ -1035,7 +1043,8 @@ function jitteredDelay(baseDelay: number, attempt: number): number {
 async function handleResponse<T>(
   response: Response,
   url: string,
-  maxBytes: number
+  maxBytes: number,
+  parse: JsonParser | undefined
 ): Promise<Result<T, ClientError>> {
   if (response.status === 401) {
     return err(new AuthenticationError("unauthorized"))
@@ -1054,7 +1063,7 @@ async function handleResponse<T>(
   }
 
   try {
-    const read = await readJson(response, maxBytes)
+    const read = await readJson(response, maxBytes, parse)
     if (!read.ok) {
       return err(new ConnectionError("response too large", { url }))
     }
@@ -1127,23 +1136,46 @@ async function readText(
 }
 
 /**
+ * Encode a request body as JSON, before anything is sent.
+ * @param body the statements, or undefined for a request with no body
+ * @returns the JSON text, or a QueryError when the body can't be encoded
+ */
+function encodeBody(body: unknown): Result<string | undefined, QueryError> {
+  if (body === undefined) {
+    return ok(undefined)
+  }
+  try {
+    return ok(stringifyJson(body))
+  } catch (error) {
+    return err(new QueryError("statements cannot be encoded as json", { cause: error }))
+  }
+}
+
+/** Decodes a JSON response body. */
+type JsonParser = (text: string) => unknown
+
+/**
  * Read a response body as JSON, never buffering more than `maxBytes`.
  * @param response the response to read
  * @param maxBytes the most bytes read
+ * @param parse decodes the body text; `undefined` for the native `JSON.parse`
  * @returns the parsed value, or `ok: false` when the body is longer than `maxBytes`
  * @throws {SyntaxError} when the body is not JSON
  */
 async function readJson(
   response: Response,
-  maxBytes: number
+  maxBytes: number,
+  parse: JsonParser | undefined
 ): Promise<{ ok: true; value: unknown } | { ok: false }> {
-  // A custom fetch may hand back a response with no body stream, and only json().
+  // A custom fetch may hand back a response with no body stream, and only text() and json().
   const stream = response.body as ReadableStream<Uint8Array> | null | undefined
   if (stream === null || stream === undefined) {
-    return { ok: true, value: await response.json() }
+    const value: unknown =
+      parse === undefined ? await response.json() : parse(await response.text())
+    return { ok: true, value }
   }
   const read = await readText(response, maxBytes, false)
-  return read.ok ? { ok: true, value: JSON.parse(read.text) as unknown } : read
+  return read.ok ? { ok: true, value: (parse ?? JSON.parse)(read.text) } : read
 }
 
 /** Error codes that prove a request never reached a server (Bun and Node spellings). */
@@ -1206,10 +1238,18 @@ type RqliteExecuteResponse = {
 
 /** A single result item from rqlite's execute response. */
 type RqliteExecuteResultItem = {
-  last_insert_id?: number
+  last_insert_id?: number | bigint
   rows_affected?: number
   time?: number
   error?: string
+}
+
+/** Add `timings` to a request's query parameters when the client asks rqlite for timings. */
+function withTimings(
+  params: Record<string, string> | undefined,
+  config: RqliteConfig
+): Record<string, string> | undefined {
+  return config.timings === true ? { ...params, timings: "" } : params
 }
 
 /** Build query parameters for execute requests. */
@@ -1255,7 +1295,7 @@ function parseExecuteResponse(
     results.push({
       lastInsertId: item.last_insert_id ?? 0,
       rowsAffected: item.rows_affected ?? 0,
-      time: item.time ?? 0
+      time: item.time
     })
   }
   return ok(results)
@@ -1328,7 +1368,7 @@ function parseQueryResponse(raw: unknown, expected: number): Result<QueryResult[
       columns: item.columns ?? [],
       types: item.types ?? [],
       values: item.values ?? [],
-      time: item.time ?? 0
+      time: item.time
     })
   }
   return ok(results)
@@ -1346,7 +1386,7 @@ type RqliteRequestResponse = {
 
 /** A single result item from rqlite's request response — may be execute or query shaped. */
 type RqliteRequestResultItem = {
-  last_insert_id?: number
+  last_insert_id?: number | bigint
   rows_affected?: number
   columns?: string[]
   types?: string[]
@@ -1426,14 +1466,14 @@ function parseRequestResponse(
         columns: item.columns ?? [],
         types: item.types ?? [],
         values: item.values ?? [],
-        time: item.time ?? 0
+        time: item.time
       })
     } else {
       results.push({
         type: "execute",
         lastInsertId: item.last_insert_id ?? 0,
         rowsAffected: item.rows_affected ?? 0,
-        time: item.time ?? 0
+        time: item.time
       })
     }
   }
