@@ -7,7 +7,7 @@ import {
   ConfigError,
   ConnectionError,
   QueryError,
-  type RqliteError
+  type RqliteClientError
 } from "./errors.js"
 import { parseLosslessJson, stringifyJson } from "./json.js"
 import { err, ok, type Result } from "./result.js"
@@ -152,7 +152,7 @@ export class RqliteClient {
     path: string,
     params?: Record<string, string>,
     signal?: AbortSignal
-  ): Promise<Result<T, RqliteError>> {
+  ): Promise<Result<T, RqliteClientError>> {
     if (!isNodePath(path)) {
       return err(new ConnectionError("path is not relative to the node"))
     }
@@ -171,7 +171,7 @@ export class RqliteClient {
     body: unknown,
     params?: Record<string, string>,
     signal?: AbortSignal
-  ): Promise<Result<T, RqliteError>> {
+  ): Promise<Result<T, RqliteClientError>> {
     if (!isNodePath(path)) {
       return err(new ConnectionError("path is not relative to the node"))
     }
@@ -194,7 +194,7 @@ export class RqliteClient {
     sql: string,
     params?: SqlValue[],
     options?: ExecuteOptions
-  ): Promise<Result<ExecuteResult, RqliteError>> {
+  ): Promise<Result<ExecuteResult, RqliteClientError>> {
     const statement = params !== undefined ? [sql, ...params] : [sql]
     const result = await this.executeBatch([statement], options)
     if (!result.ok) {
@@ -220,7 +220,7 @@ export class RqliteClient {
   async executeBatch(
     statements: unknown[],
     options?: ExecuteOptions
-  ): Promise<Result<ExecuteResult[], RqliteError>> {
+  ): Promise<Result<ExecuteResult[], RqliteClientError>> {
     const params = withTimings(buildExecuteParams(options), this.config)
     const result = await this.request<RqliteExecuteResponse>({
       method: "POST",
@@ -259,7 +259,7 @@ export class RqliteClient {
     sql: string,
     params?: SqlValue[],
     options?: QueryOptions
-  ): Promise<Result<QueryResult, RqliteError>> {
+  ): Promise<Result<QueryResult, RqliteClientError>> {
     const statement = params !== undefined ? [sql, ...params] : [sql]
     const result = await this.queryBatch([statement], options)
     if (!result.ok) {
@@ -285,7 +285,7 @@ export class RqliteClient {
   async queryBatch(
     statements: unknown[],
     options?: QueryOptions
-  ): Promise<Result<QueryResult[], RqliteError>> {
+  ): Promise<Result<QueryResult[], RqliteClientError>> {
     const queryParams = withTimings(buildQueryParams(options, this.config), this.config)
     const result = await this.request<RqliteQueryResponse>({
       method: "POST",
@@ -406,7 +406,7 @@ export class RqliteClient {
   async requestBatch(
     statements: unknown[],
     options?: RequestOpts
-  ): Promise<Result<RequestResult[], RqliteError>> {
+  ): Promise<Result<RequestResult[], RqliteClientError>> {
     const params = withTimings(buildRequestParams(options, this.config), this.config)
     const result = await this.request<RqliteRequestResponse>({
       method: "POST",
@@ -436,7 +436,7 @@ export class RqliteClient {
    * if (result.ok) console.log(result.value)
    * ```
    */
-  async status(): Promise<Result<Record<string, unknown>, RqliteError>> {
+  async status(): Promise<Result<Record<string, unknown>, RqliteClientError>> {
     return this.get<Record<string, unknown>>("/status")
   }
 
@@ -452,7 +452,7 @@ export class RqliteClient {
    * if (result.ok) console.log(result.value) // "v9.4.5"
    * ```
    */
-  async serverVersion(): Promise<Result<string | undefined, RqliteError>> {
+  async serverVersion(): Promise<Result<string | undefined, RqliteClientError>> {
     const result = await this.status()
     if (!result.ok) {
       return result
@@ -483,7 +483,7 @@ export class RqliteClient {
   async ready(options?: {
     noleader?: boolean
     signal?: AbortSignal
-  }): Promise<Result<ReadyResult, RqliteError>> {
+  }): Promise<Result<ReadyResult, RqliteClientError>> {
     const params: Record<string, string> = {}
     if (options?.noleader === true) {
       params.noleader = ""
@@ -510,7 +510,7 @@ export class RqliteClient {
   async nodes(options?: {
     nonvoters?: boolean
     signal?: AbortSignal
-  }): Promise<Result<ClusterNode[], RqliteError>> {
+  }): Promise<Result<ClusterNode[], RqliteClientError>> {
     const params: Record<string, string> = {}
     if (options?.nonvoters === true) {
       params.nonvoters = ""
@@ -892,7 +892,7 @@ export function createRqliteClient(config: RqliteConfig): RqliteClient {
 // Internal Helpers
 // =============================================================================
 
-type ClientError = ConnectionError | AuthenticationError | QueryError
+type ClientError = RqliteClientError
 
 const PATH_CHECK_ORIGIN = "http://node.invalid"
 
@@ -1288,9 +1288,9 @@ function parseExecuteResponse(
   }
 
   const results: ExecuteResult[] = []
-  for (const item of items.value) {
+  for (const [statementIndex, item] of items.value.entries()) {
     if (item.error !== undefined) {
-      return err(new QueryError(item.error))
+      return err(new QueryError(item.error, { statementIndex }))
     }
     results.push({
       lastInsertId: item.last_insert_id ?? 0,
@@ -1360,9 +1360,9 @@ function parseQueryResponse(raw: unknown, expected: number): Result<QueryResult[
   }
 
   const results: QueryResult[] = []
-  for (const item of items.value) {
+  for (const [statementIndex, item] of items.value.entries()) {
     if (item.error !== undefined) {
-      return err(new QueryError(item.error))
+      return err(new QueryError(item.error, { statementIndex }))
     }
     results.push({
       columns: item.columns ?? [],
@@ -1454,7 +1454,7 @@ function parseRequestResponse(
   for (let i = 0; i < items.value.length; i++) {
     const item = items.value[i]
     if (item.error !== undefined) {
-      return err(new QueryError(item.error))
+      return err(new QueryError(item.error, { statementIndex: i }))
     }
 
     const sql = extractSql(statements[i])
