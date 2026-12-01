@@ -105,8 +105,9 @@ export class RqliteClient {
   private refreshInFlight: Promise<string> | undefined
 
   constructor(config: RqliteConfig) {
+    validateConfig(config)
     const scheme = config.tls === true ? "https" : "http"
-    this.baseUrl = `${scheme}://${config.host}`
+    this.baseUrl = `${scheme}://${primaryHost(config.host, scheme)}`
     this.allowedSchemes = config.tls === true ? new Set(["https:"]) : new Set(["http:", "https:"])
     this.staticAuthHeader = config.auth ? encodeBasicAuth(config.auth) : undefined
     this.authProvider = config.authProvider
@@ -939,6 +940,78 @@ function normaliseBaseUrl(apiAddr: string, scheme: string): string {
 }
 
 /** Whether a base URL's scheme is one the client may send requests over. */
+/** A host and its port, as `host:port`, `[v6]:port` or a name. */
+const HOST_PORT = /^(?:\[[0-9a-fA-F:.]+\]|[^\s:/?#[\]@]+):(\d{1,5})$/
+
+/**
+ * Strip an `http://` or `https://` scheme from a configured host and check what's left is
+ * `host:port`.
+ * @param value the configured host
+ * @param field the config field, named in the error
+ * @returns the host without its scheme
+ * @throws {ConfigError} when the host isn't `host:port`
+ */
+function hostPortOf(value: unknown, field: string): string {
+  if (typeof value !== "string") {
+    throw new ConfigError(`${field} must be a string of the form host:port`)
+  }
+  const bare = value.replace(/^https?:\/\//, "").replace(/\/+$/, "")
+  const match = HOST_PORT.exec(bare)
+  const port = match === null ? 0 : Number(match[1])
+  if (port < 1 || port > 65535) {
+    throw new ConfigError(
+      `${field} ${JSON.stringify(value)} must be host:port, such as localhost:4001`
+    )
+  }
+  return bare
+}
+
+/**
+ * The primary host without a scheme. A scheme is accepted only when it matches `tls`.
+ * @param host the configured `host`
+ * @param scheme the client's scheme, from `tls`
+ * @returns the host as `host:port`
+ * @throws {ConfigError} when the host's scheme disagrees with `tls`
+ */
+function primaryHost(host: string, scheme: string): string {
+  const given = /^(https?):\/\//.exec(host)?.[1]
+  if (given !== undefined && given !== scheme) {
+    throw new ConfigError(
+      `host ${JSON.stringify(host)} says ${given} but tls is ${String(scheme === "https")}`
+    )
+  }
+  return hostPortOf(host, "host")
+}
+
+/**
+ * Check a config before the client uses it, so a mistake fails at construction, not on every
+ * request.
+ * @param config the client config
+ * @throws {ConfigError} naming the first field that is out of range
+ */
+function validateConfig(config: RqliteConfig): void {
+  hostPortOf(config.host, "host")
+  for (const [i, seed] of (config.hosts ?? []).entries()) {
+    hostPortOf(seed, `hosts[${String(i)}]`)
+  }
+  const positive = { timeout: config.timeout, maxResponseBytes: config.maxResponseBytes }
+  for (const [field, value] of Object.entries(positive)) {
+    if (value !== undefined && !(Number.isFinite(value) && value > 0)) {
+      throw new ConfigError(`${field} must be a positive finite number, got ${String(value)}`)
+    }
+  }
+  const counts = {
+    maxRetries: config.maxRetries,
+    maxRedirects: config.maxRedirects,
+    retryBaseDelay: config.retryBaseDelay
+  }
+  for (const [field, value] of Object.entries(counts)) {
+    if (value !== undefined && !(Number.isInteger(value) && value >= 0)) {
+      throw new ConfigError(`${field} must be a whole number of 0 or more, got ${String(value)}`)
+    }
+  }
+}
+
 function hasAllowedScheme(baseUrl: string, allowedSchemes: Set<string>): boolean {
   return allowedSchemes.has(new URL(baseUrl).protocol)
 }
@@ -956,7 +1029,7 @@ function buildPeerList(
   extraHosts: string[] | undefined,
   allowedSchemes: Set<string>
 ): string[] {
-  const primary = `${scheme}://${host}`
+  const primary = `${scheme}://${primaryHost(host, scheme)}`
   if (extraHosts === undefined || extraHosts.length === 0) {
     return [primary]
   }
