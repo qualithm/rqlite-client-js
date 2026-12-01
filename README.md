@@ -150,7 +150,8 @@ const client = createRqliteClient({
 })
 ```
 
-See [`examples/mtls.ts`](examples/mtls.ts) for Bun and Deno examples.
+See [`examples/mtls.ts`](examples/mtls.ts) for Bun and
+[`examples/deno/mtls.ts`](examples/deno/mtls.ts) for Deno.
 
 #### Rotating Credentials
 
