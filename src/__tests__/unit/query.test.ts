@@ -181,7 +181,7 @@ describe("RqliteClient query", () => {
       }
     })
 
-    it("defaults missing fields to empty arrays and zero", async () => {
+    it("defaults missing fields to empty arrays and leaves time unset", async () => {
       mockFetch({
         ok: true,
         status: 200,
@@ -196,7 +196,7 @@ describe("RqliteClient query", () => {
         expect(result.value.columns).toEqual([])
         expect(result.value.types).toEqual([])
         expect(result.value.values).toEqual([])
-        expect(result.value.time).toBe(0)
+        expect(result.value.time).toBeUndefined()
       }
     })
 
