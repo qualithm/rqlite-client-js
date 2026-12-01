@@ -237,12 +237,23 @@ function createGitHubClient(options) {
       return items;
     },
     graphql: async (query, variables = {}) => {
-      const response = await send("POST", url("graphql"), { query, variables });
-      const payload = await response.json();
-      if (payload.errors !== undefined && payload.errors.length > 0) {
+      for (let attempt = 1;; attempt += 1) {
+        const response = await send("POST", url("graphql"), { query, variables });
+        const payload = await response.json();
+        if (payload.errors === undefined || payload.errors.length === 0) {
+          return payload.data;
+        }
+        if (payload.errors.some((error) => error.type === "RATE_LIMITED")) {
+          const wait = graphqlResetWait(response, now());
+          if (attempt < MAX_ATTEMPTS && wait <= MAX_RATE_LIMIT_WAIT_MS) {
+            await sleep(wait);
+            continue;
+          }
+          const until = new Date(now() + wait).toISOString();
+          throw new DxError("rate_limited", `graphql: rate limited until ${until}`);
+        }
         throw new DxError("api", `graphql: ${payload.errors.map((error) => error.message).join("; ")}`);
       }
-      return payload.data;
     }
   };
 }
@@ -259,6 +270,13 @@ function rateLimitWait(response, nowMs) {
     return Math.max(reset - nowMs, 0);
   }
   return response.status === 429 ? 60000 : undefined;
+}
+function graphqlResetWait(response, nowMs) {
+  const reset = response.headers.get("x-ratelimit-reset");
+  if (reset === null || !Number.isFinite(Number(reset))) {
+    return 60000;
+  }
+  return Math.max(Number(reset) * 1000 - nowMs, 0);
 }
 function backoff(attempt) {
   return 1000 * 2 ** (attempt - 1);
