@@ -11,6 +11,7 @@ import {
   type RqliteErrorTag
 } from "../../errors"
 import type { Result } from "../../result"
+import type { Statement } from "../../types"
 
 // qualithm/pm#4886: errors are matched by tag too, so a second copy of the package still narrows.
 
@@ -109,7 +110,7 @@ describe("statementIndex", () => {
     new RqliteClient({ host: "localhost:4001", clusterDiscovery: false })
 
   const failingSecond = { results: [{ rows_affected: 1 }, { error: "no such table: t" }] }
-  const statements = [["INSERT INTO a VALUES(1)"], ["SELECT * FROM t"]]
+  const statements: Statement[] = [["INSERT INTO a VALUES(1)"], ["SELECT * FROM t"]]
 
   const calls: [string, (c: RqliteClient) => Promise<Result<unknown, RqliteClientError>>][] = [
     ["executeBatch", async (c) => c.executeBatch(statements)],

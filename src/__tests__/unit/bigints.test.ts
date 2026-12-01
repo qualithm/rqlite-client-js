@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { RqliteClient } from "../../client"
 import { QueryError } from "../../errors"
-import type { RqliteConfig } from "../../types"
+import type { RqliteConfig, Statement } from "../../types"
 
 // qualithm/pm#4885: 64-bit integers, bigint parameters and server timings.
 
@@ -69,7 +69,7 @@ describe("bigints", () => {
     const circular: unknown[] = []
     circular.push(circular)
 
-    const result = await createClient().executeBatch([circular])
+    const result = await createClient().executeBatch([circular] as unknown as Statement[])
 
     expect(result.ok).toBe(false)
     expect(!result.ok && QueryError.isError(result.error)).toBe(true)

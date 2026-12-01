@@ -182,13 +182,26 @@ export type FetchFunction = (input: string | URL | Request, init?: RequestInit) 
  */
 export type SqlValue = string | number | bigint | boolean | null | Uint8Array
 
-/** A parameterised SQL statement. */
+/** A parameterised SQL statement, as an object. The client sends it as `[sql, ...params]`. */
 export type SqlStatement = {
   /** The SQL string with `?` placeholders. */
   sql: string
   /** Positional parameter values. */
   params?: SqlValue[]
 }
+
+/**
+ * One statement in a batch:
+ * - a bare SQL string
+ * - `[sql, ...params]` with positional `?` parameters
+ * - `[sql, { name: value }]` with named `:name` parameters
+ * - a {@link SqlStatement} object
+ */
+export type Statement =
+  | string
+  | [sql: string, ...params: SqlValue[]]
+  | [sql: string, named: Record<string, SqlValue>]
+  | SqlStatement
 
 // =============================================================================
 // Execute Options

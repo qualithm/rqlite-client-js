@@ -191,10 +191,12 @@ if (insert.ok) {
   console.log(insert.value.rowsAffected) // 1
 }
 
-// Batch execute
+// Batch execute: each statement is a string, [sql, ...params], [sql, { name: value }]
+// or { sql, params }
 const batch = await client.executeBatch([
   ["INSERT INTO foo(name) VALUES(?)", "one"],
-  ["INSERT INTO foo(name) VALUES(?)", "two"]
+  ["INSERT INTO foo(name) VALUES(:name)", { name: "two" }],
+  { sql: "INSERT INTO foo(name) VALUES(?)", params: ["three"] }
 ])
 
 // Queue mode — returns immediately, write applied asynchronously
@@ -274,7 +276,7 @@ import { toRows } from "@qualithm/rqlite-client"
 
 const result = await client.query("SELECT id, name FROM foo")
 if (result.ok) {
-  const rows = toRows(result.value) // [{ id: 1, name: "bar" }, ...]
+  const rows = toRows<{ id: number; name: string }>(result.value) // [{ id: 1, name: "bar" }, ...]
 }
 ```
 
