@@ -418,6 +418,17 @@
         ]
       }
     ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "dx=\"$HOME/.local/bin/dx\"; [ -x \"$dx\" ] || exit 0; input=$(cat); (printf '%s' \"$input\" | \"$dx\" project waiting --hook >/dev/null 2>&1 &); exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
     "SessionStart": [
       {
         "hooks": [
