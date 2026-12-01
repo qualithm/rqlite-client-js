@@ -91,11 +91,59 @@ jobs:
         if: steps.scan.outcome == 'failure'
         run: exit 1
 
+  # Open CodeQL alerts on a public repo file one deduped issue, resolved once none are open. A
+  # private repo has no CodeQL default setup, so the job skips it.
+  codeql-alerts:
+    name: CodeQL Alerts
+    if: github.event_name != 'pull_request' && (github.event.repository.visibility == 'public')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      security-events: read
+    steps:
+      - name: Create app token for pm issue filing
+        id: app-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ secrets.PROJECTS_GH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PROJECTS_GH_APP_PRIVATE_KEY }}
+          owner: qualithm
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - name: Count open CodeQL alerts
+        id: alerts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          count=$(gh api --paginate "repos/$REPO/code-scanning/alerts?state=open&tool_name=CodeQL&per_page=100" --jq 'length' | awk '{ n += $1 } END { print n + 0 }')
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+      - name: Report open alerts
+        if: steps.alerts.outputs.count != '0'
+        uses: ./.github/actions/report-scan-failure
+        with:
+          mode: report
+          title: "${{ github.event.repository.name }}: CodeQL has open alerts"
+          github-token: ${{ steps.app-token.outputs.token }}
+      - name: Resolve stale alerts issue
+        if: steps.alerts.outputs.count == '0'
+        uses: ./.github/actions/report-scan-failure
+        with:
+          mode: resolve
+          title: "${{ github.event.repository.name }}: CodeQL has open alerts"
+          github-token: ${{ steps.app-token.outputs.token }}
+
   gitleaks:
     name: Secret Scan
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    env:
+      # Pinned release plus the sha256 of its linux_x64 tarball from the
+      # release's checksums file. Bump both values together.
+      GITLEAKS_VERSION: 8.30.1
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
     steps:
       - name: Create app token for pm issue filing
         id: app-token
@@ -109,17 +157,40 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           fetch-depth: 0
+      # The binary is cached by version, so a GitHub release-download outage
+      # only stops a run with an empty cache, and that run files an issue.
+      - name: Restore the cached gitleaks
+        id: gitleaks-cache
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/gitleaks-bin
+          key: gitleaks-${{ runner.os }}-${{ env.GITLEAKS_VERSION }}
       - name: Install gitleaks
-        env:
-          # Pinned release plus the sha256 of its linux_x64 tarball from the
-          # release's checksums file. Bump both values together.
-          GITLEAKS_VERSION: 8.30.1
-          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        id: install
+        if: steps.gitleaks-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
         run: |
+          mkdir -p "$RUNNER_TEMP/gitleaks-bin"
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/gitleaks.tar.gz" \
             "https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           echo "$GITLEAKS_SHA256  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP/gitleaks-bin" gitleaks
+      - name: Report a failed gitleaks install
+        if: steps.install.outcome == 'failure'
+        uses: ./.github/actions/report-scan-failure
+        with:
+          mode: report
+          title: "${{ github.event.repository.name }}: the secret scan could not install gitleaks"
+          github-token: ${{ steps.app-token.outputs.token }}
+      - name: Fail job if gitleaks could not be installed
+        if: steps.install.outcome == 'failure'
+        run: exit 1
+      - name: Resolve stale install failure issue
+        uses: ./.github/actions/report-scan-failure
+        with:
+          mode: resolve
+          title: "${{ github.event.repository.name }}: the secret scan could not install gitleaks"
+          github-token: ${{ steps.app-token.outputs.token }}
       # A secret Qualithm issues has one shape, so one rule finds any of them. It
       # is appended to a copy of the repo's .gitleaks.toml, or to gitleaks'
       # default rules where the repo has none. Copying, not extending, keeps the
@@ -149,7 +220,7 @@ jobs:
         id: scan
         continue-on-error: true
         run: |
-          "$RUNNER_TEMP/gitleaks" git --config "$RUNNER_TEMP/gitleaks.toml" --redact --verbose --exit-code 1 --no-banner --log-opts=--all .
+          "$RUNNER_TEMP/gitleaks-bin/gitleaks" git --config "$RUNNER_TEMP/gitleaks.toml" --redact --verbose --exit-code 1 --no-banner --log-opts=--all .
       - name: Report failure
         if: steps.scan.outcome == 'failure'
         uses: ./.github/actions/report-scan-failure
