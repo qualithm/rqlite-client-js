@@ -80,9 +80,8 @@
   "devDependencies": {
     "@arethetypeswrong/cli": "0.18.5",
     "@eslint/js": "10.0.1",
-    "@types/bun": "1.3.14",
+    "@types/bun": "1.4.4",
     "@vitest/coverage-istanbul": "4.1.12",
-    "@vitest/coverage-v8": "4.1.12",
     "eslint": "10.5.0",
     "eslint-plugin-simple-import-sort": "13.0.0",
     "eslint-plugin-unused-imports": "4.4.1",
@@ -106,6 +105,10 @@
     "minimatch": "11.0.9"
   },
   "//overrides": {
+    "@babel/core": "security: GHSA-4x5r-pxfx-6jf8 affects <=7.29.0; pinned to patched 7.29.6",
+    "vite": "security: GHSA-9jrq-w75r-8gcw and GHSA-rq7h-c2jc-7f22 affect 8.0.0-8.1.5; pinned to patched 8.1.6",
+    "markdown-it": "security: GHSA-gfr2-rv44-r23c, GHSA-vfgh-jcmw-g37q, GHSA-r7fv-28h4-cvq7 and GHSA-253c-mchw-3w2r affect <14.3.3; pinned to patched 14.3.3 (typedoc's docs build)",
+    "linkify-it": "security: GHSA-22p9-wv53-3rq4 and GHSA-v245-v573-v5vm affect <=5.0.1; pinned to patched 5.0.2 (typedoc's docs build)",
     "browserslist": "security: browserslist ≤4.28.6; pinned to patched 4.29.0",
     "baseline-browser-mapping": "security: >=2.0.0 <2.11.0; pinned to 2.11.25 (GHSA-w5vr-8v7q-w6rv)",
     "minimatch": "security: GHSA-g3hv-75wg-m249 and GHSA-cf2h-pxjq-68xw fixed only in >=11.0.7; typedoc asks ^10, so it is patched to use 11's public match()",
