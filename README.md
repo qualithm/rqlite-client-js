@@ -105,7 +105,9 @@ const client = createRqliteClient({
   hosts: ["localhost:4003", "localhost:4005"], // additional seed nodes
   clusterDiscovery: true, // discover peers via /nodes after first success
   fetch: customFetch, // custom fetch for mTLS (see examples/mtls.ts)
-  logger: { warn: (event, fields) => log.warn(fields, event) } // receives client log events
+  logger: { warn: (event, fields) => log.warn(fields, event) }, // receives client log events
+  bigints: false, // decode integers beyond 2^53 as bigint
+  timings: false // report each statement's server time as `time`
 })
 ```
 
@@ -189,6 +191,22 @@ await client.execute("INSERT INTO foo(name) VALUES(?)", ["queued"], { queue: tru
 
 // Wait mode — wait for queued write to be applied
 await client.execute("INSERT INTO foo(name) VALUES(?)", ["waited"], { queue: true, wait: true })
+```
+
+#### Large Integers
+
+By default every integer reads back as a `number`, which holds integers exactly only up to 2^53 − 1
+(`Number.MAX_SAFE_INTEGER`). A larger value, such as a 64-bit rowid or a nanosecond timestamp, comes
+back rounded with no error. Set `bigints: true` to read those values (in rows and in `lastInsertId`)
+as exact `bigint`s; integers within the safe range stay `number`s. A `bigint` parameter is always
+sent exactly.
+
+```ts
+const client = createRqliteClient({ host: "localhost:4001", bigints: true })
+
+await client.execute("INSERT INTO event(id) VALUES(?)", [1653314298877648934n])
+const result = await client.query("SELECT id FROM event")
+// result.value.values → [[1653314298877648934n]]
 ```
 
 #### Dates

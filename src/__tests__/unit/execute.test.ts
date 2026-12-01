@@ -187,7 +187,7 @@ describe("RqliteClient execute", () => {
       if (result.ok) {
         expect(result.value.lastInsertId).toBe(0)
         expect(result.value.rowsAffected).toBe(0)
-        expect(result.value.time).toBe(0)
+        expect(result.value.time).toBeUndefined()
       }
     })
   })

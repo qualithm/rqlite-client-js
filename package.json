@@ -1,6 +1,6 @@
 {
   "name": "@qualithm/rqlite-client",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "Native rqlite client for JavaScript and TypeScript runtimes.",
   "private": false,
   "type": "module",

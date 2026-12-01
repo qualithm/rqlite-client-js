@@ -240,7 +240,7 @@ describe("RqliteClient requestBatch", () => {
         if (r.type === "execute") {
           expect(r.lastInsertId).toBe(0)
           expect(r.rowsAffected).toBe(0)
-          expect(r.time).toBe(0)
+          expect(r.time).toBeUndefined()
         }
       }
     })
@@ -263,7 +263,7 @@ describe("RqliteClient requestBatch", () => {
           expect(r.columns).toEqual([])
           expect(r.types).toEqual([])
           expect(r.values).toEqual([])
-          expect(r.time).toBe(0)
+          expect(r.time).toBeUndefined()
         }
       }
     })
