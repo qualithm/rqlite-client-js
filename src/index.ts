@@ -9,7 +9,7 @@ export type { DuplicateColumns, Err, Ok, Result, ToRowsOptions } from "./result.
 export { err, isErr, isOk, ok, toRows, toRowsPaginated } from "./result.js"
 
 // Errors
-export type { RqliteClientError, RqliteErrorTag } from "./errors.js"
+export type { ConnectionStopReason, RqliteClientError, RqliteErrorTag } from "./errors.js"
 export {
   AuthenticationError,
   ConfigError,

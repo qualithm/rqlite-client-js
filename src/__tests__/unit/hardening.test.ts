@@ -93,7 +93,7 @@ describe("client hardening", () => {
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
         expect(ConnectionError.isError(result.error)).toBe(true)
-        expect(result.error.message).toBe("request timed out")
+        expect(result.error.message).toBe("request aborted")
       }
     })
 

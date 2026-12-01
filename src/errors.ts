@@ -63,6 +63,9 @@ export class RqliteError extends Error {
   }
 }
 
+/** Why a request stopped without an answer. */
+export type ConnectionStopReason = "timeout" | "aborted" | "destroyed"
+
 /** Error connecting to the rqlite cluster. */
 export class ConnectionError extends RqliteError {
   /** Discriminant tag — always `"ConnectionError"`. */
@@ -80,15 +83,27 @@ export class ConnectionError extends RqliteError {
   /** The HTTP status of a non-2xx response, if the server answered. */
   readonly status: number | undefined
 
+  /**
+   * Why the request stopped without an answer: its attempt timed out, the caller's signal aborted
+   * it (the signal's reason is the `cause`), or the client was destroyed.
+   */
+  readonly reason: ConnectionStopReason | undefined
+
   constructor(
     message: string,
-    options?: ErrorOptions & { url?: string; body?: string; status?: number }
+    options?: ErrorOptions & {
+      url?: string
+      body?: string
+      status?: number
+      reason?: ConnectionStopReason
+    }
   ) {
     super(message, options)
     this.name = "ConnectionError"
     this.url = options?.url
     this.body = options?.body
     this.status = options?.status
+    this.reason = options?.reason
   }
 
   /** Type-narrowing check for ConnectionError: an instance, or an object with its tag. */
