@@ -30,3 +30,4 @@ bun run examples/basic-usage.ts
 | [consistency-levels.ts](consistency-levels.ts) | Read consistency and freshness options                              |
 | [client-lifecycle.ts](client-lifecycle.ts)     | Abort signals, destroy, and server version                          |
 | [mtls.ts](mtls.ts)                             | Custom fetch injection for mTLS                                     |
+| [deno/mtls.ts](deno/mtls.ts)                   | mTLS fetch for Deno                                                 |

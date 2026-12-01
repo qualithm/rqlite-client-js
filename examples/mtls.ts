@@ -16,7 +16,7 @@
 
 import { readFileSync } from "node:fs"
 
-import { createRqliteClient } from "@qualithm/rqlite-client"
+import { createRqliteClient, type FetchFunction } from "@qualithm/rqlite-client"
 
 // Load client certificate and key from disk.
 function loadCredentials(): { ca: string; cert: string; key: string } {
@@ -41,30 +41,12 @@ async function main(): Promise<void> {
   //     undiciFetch(input, { ...init, dispatcher: agent })
   //
   // -------------------------------------------------------------------------
-  // Bun — pass tls options directly in the fetch init.
-  //
-  //   const customFetch: typeof fetch = (input, init) =>
-  //     fetch(input, { ...init, tls: { ca, cert, key } })
-  //
-  // -------------------------------------------------------------------------
-  // Deno — create an HttpClient with cert options.
-  //
-  //   const httpClient = Deno.createHttpClient({ caCerts: [ca], certChain: cert, privateKey: key })
-  //   const customFetch: typeof fetch = (input, init) =>
-  //     fetch(input, { ...init, client: httpClient })
-  //
+  // Deno — see deno/mtls.ts, which builds the fetch with Deno.createHttpClient.
   // -------------------------------------------------------------------------
 
-  // Generic example using global fetch as a stand-in.
-  // Replace with the appropriate runtime-specific fetch from above.
-  const customFetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
-    console.log("  Custom fetch called for:", url)
-    void ca
-    void cert
-    void key
-    return fetch(input, init)
-  }) as typeof fetch
+  // Bun — pass tls options directly in the fetch init.
+  const customFetch: FetchFunction = async (input, init) =>
+    fetch(input, { ...init, tls: { ca, cert, key } })
 
   console.log("--- Creating client with custom fetch ---")
   const client = createRqliteClient({

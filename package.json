@@ -74,7 +74,7 @@
     "test": "vitest run src/__tests__/unit",
     "typecheck": "tsc -p tsconfig.node.json --noEmit",
     "validate:package": "publint && attw --pack . --profile esm-only",
-    "validate:runtime": "bun run scripts/validate-runtime.ts && bun run validate:package"
+    "validate:runtime": "bun run scripts/validate-runtime.ts && bun run validate:package && deno check --quiet examples/deno"
   },
   "dependencies": {},
   "devDependencies": {

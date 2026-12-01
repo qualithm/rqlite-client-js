@@ -318,6 +318,7 @@ describe("RqliteClient requestBatch", () => {
       const client = createClient()
 
       await client.requestBatch([["SELECT 1"]], {
+        level: "none",
         freshness: { freshness: "1s" }
       })
 
@@ -334,6 +335,7 @@ describe("RqliteClient requestBatch", () => {
       const client = createClient()
 
       await client.requestBatch([["SELECT 1"]], {
+        level: "none",
         freshness: { freshness: "5s", freshnessStrict: true }
       })
 
@@ -402,13 +404,13 @@ describe("RqliteClient requestBatch", () => {
 
       await client.requestBatch([["INSERT INTO foo VALUES(1)"], ["SELECT * FROM foo"]], {
         transaction: true,
-        level: "strong",
+        level: "none",
         freshness: { freshness: "1s", freshnessStrict: true }
       })
 
       const url = fetchMock.mock.calls[0]?.[0] as string
       expect(url).toContain("transaction=")
-      expect(url).toContain("level=strong")
+      expect(url).toContain("level=none")
       expect(url).toContain("freshness=1s")
       expect(url).toContain("freshness_strict=")
     })
