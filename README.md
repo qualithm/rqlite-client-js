@@ -381,10 +381,11 @@ if (ready.ok && ready.value.ready) {
 await client.ready({ noleader: true })
 
 // List cluster nodes
+// Voters only; pass { nonvoters: true } for read-only nodes too
 const nodes = await client.nodes()
 if (nodes.ok) {
   for (const node of nodes.value) {
-    console.log(node.id, node.leader ? "(leader)" : "", node.apiAddr)
+    console.log(node.id, node.leader ? "(leader)" : "", node.apiAddr ?? node.error)
   }
 }
 

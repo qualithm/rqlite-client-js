@@ -381,6 +381,92 @@ describe("Cluster Status", () => {
       }
     })
 
+    it("maps voter, version, error and time_s, and leaves apiAddr unset for a down node", async () => {
+      mockFetch({
+        ok: true,
+        status: 200,
+        data: {
+          "1": {
+            id: "1",
+            api_addr: "http://localhost:4001",
+            addr: "localhost:4002",
+            voter: true,
+            leader: true,
+            reachable: true,
+            version: "v8.36.0",
+            time: 0.0001,
+            time_s: "100µs"
+          },
+          "2": {
+            id: "2",
+            api_addr: "http://localhost:4003",
+            addr: "localhost:4004",
+            voter: false,
+            leader: false,
+            reachable: true
+          },
+          "3": {
+            addr: "localhost:4006",
+            voter: true,
+            leader: false,
+            reachable: false,
+            error: "dial tcp: connection refused"
+          }
+        }
+      })
+      const client = new RqliteClient({ host: "localhost:4001" })
+
+      const result = await client.nodes({ nonvoters: true })
+
+      expect(result.ok && result.value).toEqual([
+        {
+          id: "1",
+          apiAddr: "http://localhost:4001",
+          addr: "localhost:4002",
+          voter: true,
+          leader: true,
+          reachable: true,
+          version: "v8.36.0",
+          error: undefined,
+          time: 0.0001,
+          timeS: "100µs"
+        },
+        {
+          id: "2",
+          apiAddr: "http://localhost:4003",
+          addr: "localhost:4004",
+          voter: false,
+          leader: false,
+          reachable: true,
+          version: undefined,
+          error: undefined,
+          time: undefined,
+          timeS: undefined
+        },
+        {
+          id: undefined,
+          apiAddr: undefined,
+          addr: "localhost:4006",
+          voter: true,
+          leader: false,
+          reachable: false,
+          version: undefined,
+          error: "dial tcp: connection refused",
+          time: undefined,
+          timeS: undefined
+        }
+      ])
+    })
+
+    it("reads a node with no voter field as a voter", async () => {
+      mockFetch({ ok: true, status: 200, data: nodesResponse })
+      const client = new RqliteClient({ host: "localhost:4001" })
+
+      const result = await client.nodes()
+
+      expect(result.ok && result.value.every((node) => node.voter)).toBe(true)
+    })
+
     it("maps snake_case fields to camelCase", async () => {
       mockFetch({ ok: true, status: 200, data: nodesResponse })
       const client = new RqliteClient({ host: "localhost:4001" })

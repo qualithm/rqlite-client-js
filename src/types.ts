@@ -347,18 +347,26 @@ export type PageResult<T> = {
 
 /** A node in the rqlite cluster as returned by the `/nodes` endpoint. */
 export type ClusterNode = {
-  /** Raft node ID. */
-  id: string
-  /** HTTP API address (e.g. `"http://localhost:4001"`). */
-  apiAddr: string
+  /** Raft node ID; absent when the server omits it. */
+  id?: string
+  /** HTTP API address (e.g. `"http://localhost:4001"`); absent for a node that can't be reached. */
+  apiAddr?: string
   /** Raft communication address (e.g. `"localhost:4002"`). */
   addr: string
+  /** Whether this node votes in Raft elections. A server that omits it lists voters only. */
+  voter: boolean
   /** Whether this node is the current leader. */
   leader: boolean
   /** Whether this node is reachable. */
   reachable: boolean
+  /** The node's rqlite version, when it reported one. */
+  version?: string
+  /** Why the node couldn't be reached. */
+  error?: string
   /** Round-trip time to this node in seconds, if available. */
   time?: number
+  /** Round-trip time as rqlite formats it (e.g. `"1.2ms"`), if available. */
+  timeS?: string
 }
 
 /** Readiness check result from the `/readyz` endpoint. */

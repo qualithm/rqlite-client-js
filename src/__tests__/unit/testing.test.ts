@@ -99,8 +99,22 @@ describe("createMockClient", () => {
   it("returns configurable nodes result", async () => {
     const mock = createMockClient()
     const nodes = [
-      { id: "n1", apiAddr: "http://host1:4001", addr: "host1:4002", leader: true, reachable: true },
-      { id: "n2", apiAddr: "http://host2:4001", addr: "host2:4002", leader: false, reachable: true }
+      {
+        id: "n1",
+        apiAddr: "http://host1:4001",
+        addr: "host1:4002",
+        voter: true,
+        leader: true,
+        reachable: true
+      },
+      {
+        id: "n2",
+        apiAddr: "http://host2:4001",
+        addr: "host2:4002",
+        voter: true,
+        leader: false,
+        reachable: true
+      }
     ]
     mock.setNodesResult(nodes)
 
