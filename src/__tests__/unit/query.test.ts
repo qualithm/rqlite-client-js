@@ -160,7 +160,7 @@ describe("RqliteClient query", () => {
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
         expect(ConnectionError.isError(result.error)).toBe(true)
-        expect(result.error.message).toBe("empty query response")
+        expect(result.error.message).toBe("query response has 0 results for 1 statements")
       }
     })
 

@@ -69,9 +69,16 @@ export class QueryError extends RqliteError {
   /** Discriminant tag — always `"QueryError"`. */
   override readonly tag = QUERY_ERROR_TAG
 
-  constructor(message: string, options?: ErrorOptions) {
+  /**
+   * Whether the write may still have been applied. Set when rqlite fails a whole write request
+   * (for example on a lost leadership), so the caller can't assume it did nothing.
+   */
+  readonly outcomeUnknown: boolean
+
+  constructor(message: string, options?: ErrorOptions & { outcomeUnknown?: boolean }) {
     super(message, options)
     this.name = "QueryError"
+    this.outcomeUnknown = options?.outcomeUnknown ?? false
   }
 
   /** Type-narrowing check for QueryError. */
