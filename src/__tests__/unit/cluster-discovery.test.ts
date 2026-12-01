@@ -278,6 +278,45 @@ describe("Cluster Discovery", () => {
       expect(fetchMock).toHaveBeenCalledTimes(2)
     })
 
+    it("skips a down node that has no api_addr", async () => {
+      const nodesData = {
+        "2": {
+          id: "2",
+          api_addr: "localhost:4003",
+          addr: "localhost:4004",
+          leader: true,
+          reachable: true
+        },
+        "3": {
+          addr: "localhost:4006",
+          leader: false,
+          reachable: false,
+          error: "connection refused"
+        }
+      }
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(createMockResponse(successResponse()))
+        .mockResolvedValueOnce(createMockResponse({ ok: true, status: 200, data: nodesData }))
+        .mockImplementation(networkError)
+      vi.stubGlobal("fetch", fetchMock)
+
+      const client = new RqliteClient({
+        host: "localhost:4001",
+        clusterDiscovery: true,
+        maxRetries: 3,
+        retryBaseDelayMs: 0
+      })
+
+      await client.execute("INSERT INTO foo VALUES(1)")
+      await vi.runAllTimersAsync()
+      await client.execute("INSERT INTO foo VALUES(2)")
+
+      const urls = fetchMock.mock.calls.slice(2).map((call) => String(call[0]))
+      expect(urls.some((url) => url.includes("localhost:4003"))).toBe(true)
+      expect(urls.every((url) => !url.includes("undefined") && !url.includes("4006"))).toBe(true)
+    })
+
     it("keeps the peer list when the /nodes body is past the size cap", async () => {
       const nodesData = {
         "2": {

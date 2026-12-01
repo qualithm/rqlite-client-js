@@ -229,6 +229,7 @@ export const testFixtures: TestFixtures = deepFreeze({
     id: "node-1",
     apiAddr: "http://localhost:4001",
     addr: "localhost:4002",
+    voter: true,
     leader: true,
     reachable: true
   } satisfies ClusterNode
