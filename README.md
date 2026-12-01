@@ -222,6 +222,17 @@ const result = await client.query("SELECT id FROM event")
 // result.value.values → [[1653314298877648934n]]
 ```
 
+#### Whole-Number Reals
+
+JSON has one number type, so a whole `number` binds as INTEGER, even one computed as a float:
+`SELECT ? / 2` with `3` returns `1`. Wrap it with `real()` to bind it as REAL.
+
+```ts
+import { real } from "@qualithm/rqlite-client"
+
+await client.query("SELECT ? / 2", [real(3)]) // 1.5
+```
+
 #### Dates
 
 A bound value has no date type. SQLite's date functions produce and compare UTC text in

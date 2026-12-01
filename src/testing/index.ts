@@ -21,7 +21,7 @@
 
 import type { RqliteClientError } from "../errors.js"
 import { ok, type Result } from "../result.js"
-import type { ClusterNode, ExecuteResult, QueryResult, ReadyResult, SqlValue } from "../types.js"
+import type { ClusterNode, ExecuteResult, QueryResult, ReadyResult, SqlParam } from "../types.js"
 
 // ============================================================================
 // Mock Client
@@ -36,7 +36,7 @@ export type MockClientCall = {
   /** The SQL statement, if applicable. */
   sql?: string
   /** The parameters passed, if applicable. */
-  params?: SqlValue[]
+  params?: SqlParam[]
 }
 
 /**
@@ -49,9 +49,9 @@ export type MockRqliteClient = {
   /** The mock client instance with the same method signatures as `RqliteClient`. */
   client: {
     /** Record the call and return the execute result or error that was set. */
-    execute: (sql: string, params?: SqlValue[]) => Promise<Result<ExecuteResult, RqliteClientError>>
+    execute: (sql: string, params?: SqlParam[]) => Promise<Result<ExecuteResult, RqliteClientError>>
     /** Record the call and return the query result or error that was set. */
-    query: (sql: string, params?: SqlValue[]) => Promise<Result<QueryResult, RqliteClientError>>
+    query: (sql: string, params?: SqlParam[]) => Promise<Result<QueryResult, RqliteClientError>>
     /** Record the call and return the status result or error that was set. */
     status: () => Promise<Result<Record<string, unknown>, RqliteClientError>>
     /** Record the call and return the ready result or error that was set. */
@@ -109,12 +109,12 @@ export function createMockClient(): MockRqliteClient {
   return {
     client: {
       // eslint-disable-next-line @typescript-eslint/require-await
-      async execute(sql: string, params?: SqlValue[]) {
+      async execute(sql: string, params?: SqlParam[]) {
         calls.push({ method: "execute", sql, params })
         return errorOverride ?? fresh(executeResult)
       },
       // eslint-disable-next-line @typescript-eslint/require-await
-      async query(sql: string, params?: SqlValue[]) {
+      async query(sql: string, params?: SqlParam[]) {
         calls.push({ method: "query", sql, params })
         return errorOverride ?? fresh(queryResult)
       },
