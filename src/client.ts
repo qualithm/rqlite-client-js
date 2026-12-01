@@ -27,7 +27,9 @@ import type {
   RqliteAuthProvider,
   RqliteConfig,
   RqliteLogger,
-  SqlValue
+  SqlStatement,
+  SqlValue,
+  Statement
 } from "./types.js"
 
 // =============================================================================
@@ -196,7 +198,7 @@ export class RqliteClient {
     params?: SqlValue[],
     options?: ExecuteOptions
   ): Promise<Result<ExecuteResult, RqliteClientError>> {
-    const statement = params !== undefined ? [sql, ...params] : [sql]
+    const statement: Statement = params !== undefined ? [sql, ...params] : [sql]
     const result = await this.executeBatch([statement], options)
     if (!result.ok) {
       return result
@@ -219,14 +221,14 @@ export class RqliteClient {
    * ```
    */
   async executeBatch(
-    statements: unknown[],
+    statements: Statement[],
     options?: ExecuteOptions
   ): Promise<Result<ExecuteResult[], RqliteClientError>> {
     const params = withTimings(buildExecuteParams(options), this.config)
     const result = await this.request<RqliteExecuteResponse>({
       method: "POST",
       path: "/db/execute",
-      body: statements,
+      body: statements.map(toWire),
       params,
       signal: options?.signal,
       timeout: options?.timeout,
@@ -261,7 +263,7 @@ export class RqliteClient {
     params?: SqlValue[],
     options?: QueryOptions
   ): Promise<Result<QueryResult, RqliteClientError>> {
-    const statement = params !== undefined ? [sql, ...params] : [sql]
+    const statement: Statement = params !== undefined ? [sql, ...params] : [sql]
     const result = await this.queryBatch([statement], options)
     if (!result.ok) {
       return result
@@ -284,14 +286,14 @@ export class RqliteClient {
    * ```
    */
   async queryBatch(
-    statements: unknown[],
+    statements: Statement[],
     options?: QueryOptions
   ): Promise<Result<QueryResult[], RqliteClientError>> {
     const queryParams = withTimings(buildQueryParams(options, this.config), this.config)
     const result = await this.request<RqliteQueryResponse>({
       method: "POST",
       path: "/db/query",
-      body: statements,
+      body: statements.map(toWire),
       params: queryParams,
       signal: options?.signal,
       timeout: options?.timeout
@@ -405,14 +407,14 @@ export class RqliteClient {
    * ```
    */
   async requestBatch(
-    statements: unknown[],
+    statements: Statement[],
     options?: RequestOpts
   ): Promise<Result<RequestResult[], RqliteClientError>> {
     const params = withTimings(buildRequestParams(options, this.config), this.config)
     const result = await this.request<RqliteRequestResponse>({
       method: "POST",
       path: "/db/request",
-      body: statements,
+      body: statements.map(toWire),
       params,
       signal: options?.signal,
       timeout: options?.timeout,
@@ -1526,17 +1528,38 @@ function buildRequestParams(
 }
 
 /**
- * Extract the SQL string from a statement in array format.
- * Statements can be `["SQL"]` or `["SQL", param1, param2, ...]`.
+ * Convert a statement to the shape rqlite reads, turning a {@link SqlStatement} object into
+ * `[sql, ...params]`.
+ * @param statement a batch statement
+ * @returns the statement as sent
  */
-function extractSql(statement: unknown): string | undefined {
-  if (Array.isArray(statement) && typeof statement[0] === "string") {
-    return statement[0]
+function toWire(statement: Statement): unknown {
+  if (isSqlStatement(statement)) {
+    return [statement.sql, ...(statement.params ?? [])]
   }
+  // Anything else goes as given; rqlite rejects what it can't read.
+  return statement
+}
+
+/** Whether a value is a {@link SqlStatement} object. */
+function isSqlStatement(value: unknown): value is SqlStatement {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    typeof (value as { sql?: unknown }).sql === "string"
+  )
+}
+
+/** Extract the SQL string from a statement, or undefined when it has none. */
+function extractSql(statement: unknown): string | undefined {
   if (typeof statement === "string") {
     return statement
   }
-  return undefined
+  if (Array.isArray(statement)) {
+    return typeof statement[0] === "string" ? statement[0] : undefined
+  }
+  return isSqlStatement(statement) ? statement.sql : undefined
 }
 
 /** Check whether a SQL string is a read (SELECT) statement. */
@@ -1547,7 +1570,7 @@ function isSelectStatement(sql: string): boolean {
 /** Parse the raw rqlite request response into typed results. */
 function parseRequestResponse(
   raw: unknown,
-  statements: unknown[]
+  statements: Statement[]
 ): Result<RequestResult[], ClientError> {
   const items = resultItems<RqliteRequestResultItem>(raw, "request", statements.length, true)
   if (!items.ok) {

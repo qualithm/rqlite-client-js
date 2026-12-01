@@ -12,6 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { RqliteClient } from "../../client"
 import { QueryError } from "../../errors"
 import { isErr, isOk } from "../../result"
+import type { Statement } from "../../types"
 import { getRqliteHost, startRqlite, stopRqlite, waitForReady } from "./harness"
 
 let client: RqliteClient
@@ -208,7 +209,7 @@ describe("rqlite integration", () => {
       await client.execute(
         "CREATE TABLE IF NOT EXISTS pagination_test (id INTEGER PRIMARY KEY, val TEXT)"
       )
-      const statements: unknown[] = []
+      const statements: Statement[] = []
       for (let i = 1; i <= 10; i++) {
         statements.push([
           "INSERT INTO pagination_test(id, val) VALUES(?, ?)",
