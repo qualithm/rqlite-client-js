@@ -191,6 +191,20 @@ await client.execute("INSERT INTO foo(name) VALUES(?)", ["queued"], { queue: tru
 await client.execute("INSERT INTO foo(name) VALUES(?)", ["waited"], { queue: true, wait: true })
 ```
 
+#### Dates
+
+A bound value has no date type. SQLite's date functions produce and compare UTC text in
+`YYYY-MM-DD HH:MM:SS` form, so format a time that way before binding it. A `Date` sent as
+`toISOString()` (or through `JSON.stringify`) compares as text against `datetime('now')` and lands
+on the wrong side of any instant on the same day.
+
+```ts
+const sqliteDatetime = (date: Date): string => date.toISOString().slice(0, 19).replace("T", " ")
+
+await client.execute("INSERT INTO token(expires_at) VALUES(?)", [sqliteDatetime(expiry)])
+await client.query("SELECT id FROM token WHERE expires_at > datetime('now')")
+```
+
 ### Query (Reads)
 
 ```ts
