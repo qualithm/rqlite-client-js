@@ -106,27 +106,27 @@ export function createMockClient(): MockRqliteClient {
       // eslint-disable-next-line @typescript-eslint/require-await
       async execute(sql: string, params?: SqlValue[]) {
         calls.push({ method: "execute", sql, params })
-        return errorOverride ?? executeResult
+        return errorOverride ?? fresh(executeResult)
       },
       // eslint-disable-next-line @typescript-eslint/require-await
       async query(sql: string, params?: SqlValue[]) {
         calls.push({ method: "query", sql, params })
-        return errorOverride ?? queryResult
+        return errorOverride ?? fresh(queryResult)
       },
       // eslint-disable-next-line @typescript-eslint/require-await
       async status() {
         calls.push({ method: "status" })
-        return errorOverride ?? statusResult
+        return errorOverride ?? fresh(statusResult)
       },
       // eslint-disable-next-line @typescript-eslint/require-await
       async ready() {
         calls.push({ method: "ready" })
-        return errorOverride ?? readyResult
+        return errorOverride ?? fresh(readyResult)
       },
       // eslint-disable-next-line @typescript-eslint/require-await
       async nodes() {
         calls.push({ method: "nodes" })
-        return errorOverride ?? nodesResult
+        return errorOverride ?? fresh(nodesResult)
       }
     },
     calls,
@@ -134,19 +134,19 @@ export function createMockClient(): MockRqliteClient {
       calls.length = 0
     },
     setExecuteResult(result: ExecuteResult) {
-      executeResult = ok(result)
+      executeResult = ok(structuredClone(result))
     },
     setQueryResult(result: QueryResult) {
-      queryResult = ok(result)
+      queryResult = ok(structuredClone(result))
     },
     setStatusResult(result: Record<string, unknown>) {
-      statusResult = ok(result)
+      statusResult = ok(structuredClone(result))
     },
     setReadyResult(result: ReadyResult) {
-      readyResult = ok(result)
+      readyResult = ok(structuredClone(result))
     },
     setNodesResult(result: ClusterNode[]) {
-      nodesResult = ok(result)
+      nodesResult = ok(structuredClone(result))
     },
     setError(error: Result<never, RqliteClientError>) {
       errorOverride = error
@@ -157,14 +157,30 @@ export function createMockClient(): MockRqliteClient {
   }
 }
 
+/** A fresh copy of a stored success, so a caller's mutation never reaches the next call. */
+function fresh<T>(result: Result<T, RqliteClientError>): Result<T, RqliteClientError> {
+  return result.ok ? ok(structuredClone(result.value)) : result
+}
+
+/** Freeze a value and everything it holds. */
+function deepFreeze<T>(value: T): T {
+  if (typeof value === "object" && value !== null && !Object.isFrozen(value)) {
+    Object.freeze(value)
+    for (const item of Object.values(value)) {
+      deepFreeze(item)
+    }
+  }
+  return value
+}
+
 // ============================================================================
 // Test Fixtures
 // ============================================================================
 
 /**
- * Common test fixtures for rqlite responses.
+ * Common test fixtures for rqlite responses. Frozen: copy one before changing it.
  */
-export const testFixtures = {
+export const testFixtures = deepFreeze({
   /** A typical execute result for a single INSERT. */
   executeResult: {
     lastInsertId: 1,
@@ -199,4 +215,4 @@ export const testFixtures = {
     leader: true,
     reachable: true
   } satisfies ClusterNode
-}
+})
