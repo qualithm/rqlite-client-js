@@ -1187,11 +1187,20 @@ const NEVER_SENT_CODES = new Set([
   "EAI_AGAIN"
 ])
 
+/**
+ * Deno's fetch sets no error code. Its cause's message names the failed phase, and a `Connect`
+ * failure (refused, unresolvable, unreachable) means no byte of the request left.
+ */
+const DENO_CONNECT_FAILURE = "client error (Connect)"
+
 /** Whether a fetch error proves the request was never sent, so even a write may be retried. */
 function neverSent(error: unknown): boolean {
   for (let e: unknown = error, depth = 0; e instanceof Error && depth < 4; depth++) {
     const { code } = e as Error & { code?: unknown }
     if (typeof code === "string" && NEVER_SENT_CODES.has(code)) {
+      return true
+    }
+    if (e.message.includes(DENO_CONNECT_FAILURE)) {
       return true
     }
     e = e.cause
