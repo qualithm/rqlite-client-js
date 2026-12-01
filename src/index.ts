@@ -19,6 +19,9 @@ export {
   RqliteError
 } from "./errors.js"
 
+// Parameters
+export { real, SqlReal } from "./real.js"
+
 // Client
 export { createRqliteClient, RqliteClient } from "./client.js"
 
@@ -43,6 +46,7 @@ export type {
   RqliteAuthProvider,
   RqliteConfig,
   RqliteLogger,
+  SqlParam,
   SqlStatement,
   SqlValue,
   Statement,
