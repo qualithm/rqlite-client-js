@@ -68,6 +68,9 @@ The integration test suite runs against the rqlite image pinned in `docker-compo
 docker compose -f docker-compose.test.yaml up -d
 ```
 
+The package is ESM-only. CommonJS code on Node.js loads it with `require()` from Node.js 20.19 or
+22.12 onward, where `require(esm)` works without a flag; on older Node.js versions, use `import()`.
+
 Use `serverVersion()` at runtime to check the connected server:
 
 ```ts
