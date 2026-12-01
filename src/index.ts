@@ -9,6 +9,7 @@ export type { Err, Ok, Result } from "./result.js"
 export { err, isErr, isOk, ok, toRows, toRowsPaginated } from "./result.js"
 
 // Errors
+export type { RqliteClientError, RqliteErrorTag } from "./errors.js"
 export {
   AuthenticationError,
   ConfigError,

@@ -352,7 +352,10 @@ const status = await client.status()
 
 ### Error Handling
 
-All operations return `Result<T, RqliteError>` — no exceptions are thrown in normal operation.
+All operations return `Result<T, RqliteClientError>` — no exceptions are thrown in normal operation.
+`RqliteClientError` is `ConnectionError | AuthenticationError | QueryError`; narrow it with
+`switch (error.tag)` or the static `isError()` guards, which match by tag as well as by class, so
+they keep working when two copies of the package are installed.
 
 ```ts
 import { AuthenticationError, ConnectionError, QueryError } from "@qualithm/rqlite-client"
@@ -367,7 +370,8 @@ if (!result.ok) {
     console.log("network issue:", error.message, error.url)
   } else if (QueryError.isError(error)) {
     // outcomeUnknown: rqlite failed a whole write request, which may still have been applied
-    console.log("SQL error:", error.message, error.outcomeUnknown)
+    // statementIndex: the failing statement in a batch, when rqlite reported it per statement
+    console.log("SQL error:", error.message, error.outcomeUnknown, error.statementIndex)
   } else if (AuthenticationError.isError(error)) {
     console.log("auth failed:", error.message)
   }
