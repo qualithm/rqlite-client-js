@@ -348,7 +348,8 @@ if (!result.ok) {
   if (ConnectionError.isError(error)) {
     console.log("network issue:", error.message, error.url)
   } else if (QueryError.isError(error)) {
-    console.log("SQL error:", error.message)
+    // outcomeUnknown: rqlite failed a whole write request, which may still have been applied
+    console.log("SQL error:", error.message, error.outcomeUnknown)
   } else if (AuthenticationError.isError(error)) {
     console.log("auth failed:", error.message)
   }

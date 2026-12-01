@@ -230,7 +230,10 @@ export class RqliteClient {
     if (!result.ok) {
       return result
     }
-    return parseExecuteResponse(result.value)
+    return parseExecuteResponse(
+      result.value,
+      options?.queue === true ? undefined : statements.length
+    )
   }
 
   /**
@@ -291,7 +294,7 @@ export class RqliteClient {
     if (!result.ok) {
       return result
     }
-    return parseQueryResponse(result.value)
+    return parseQueryResponse(result.value, statements.length)
   }
 
   /**
@@ -1198,6 +1201,7 @@ function mapFetchError(error: unknown, url: string): ConnectionError {
 /** Raw rqlite execute endpoint response. */
 type RqliteExecuteResponse = {
   results?: RqliteExecuteResultItem[]
+  error?: string
 }
 
 /** A single result item from rqlite's execute response. */
@@ -1227,9 +1231,18 @@ function buildExecuteParams(options?: ExecuteOptions): Record<string, string> | 
   return Object.keys(params).length > 0 ? params : undefined
 }
 
-/** Parse the raw rqlite execute response into typed results. */
-function parseExecuteResponse(raw: unknown): Result<ExecuteResult[], ClientError> {
-  const items = resultItems<RqliteExecuteResultItem>(raw, "execute")
+/**
+ * Parse the raw rqlite execute response into typed results.
+ * @param raw the parsed JSON body
+ * @param expected the number of statements sent, or undefined for a queued write, which rqlite
+ * answers with no results
+ * @returns the results, or the error rqlite or the response shape reported
+ */
+function parseExecuteResponse(
+  raw: unknown,
+  expected: number | undefined
+): Result<ExecuteResult[], ClientError> {
+  const items = resultItems<RqliteExecuteResultItem>(raw, "execute", expected, true)
   if (!items.ok) {
     return items
   }
@@ -1255,6 +1268,7 @@ function parseExecuteResponse(raw: unknown): Result<ExecuteResult[], ClientError
 /** Raw rqlite query endpoint response. */
 type RqliteQueryResponse = {
   results?: RqliteQueryResultItem[]
+  error?: string
 }
 
 /** A single result item from rqlite's query response. */
@@ -1293,9 +1307,14 @@ function buildQueryParams(
   return Object.keys(params).length > 0 ? params : undefined
 }
 
-/** Parse the raw rqlite query response into typed results. */
-function parseQueryResponse(raw: unknown): Result<QueryResult[], ClientError> {
-  const items = resultItems<RqliteQueryResultItem>(raw, "query")
+/**
+ * Parse the raw rqlite query response into typed results.
+ * @param raw the parsed JSON body
+ * @param expected the number of statements sent
+ * @returns the results, or the error rqlite or the response shape reported
+ */
+function parseQueryResponse(raw: unknown, expected: number): Result<QueryResult[], ClientError> {
+  const items = resultItems<RqliteQueryResultItem>(raw, "query", expected, false)
   if (!items.ok) {
     return items
   }
@@ -1322,6 +1341,7 @@ function parseQueryResponse(raw: unknown): Result<QueryResult[], ClientError> {
 /** Raw rqlite request endpoint response (mixed execute/query). */
 type RqliteRequestResponse = {
   results?: RqliteRequestResultItem[]
+  error?: string
 }
 
 /** A single result item from rqlite's request response — may be execute or query shaped. */
@@ -1385,7 +1405,7 @@ function parseRequestResponse(
   raw: unknown,
   statements: unknown[]
 ): Result<RequestResult[], ClientError> {
-  const items = resultItems<RqliteRequestResultItem>(raw, "request")
+  const items = resultItems<RqliteRequestResultItem>(raw, "request", statements.length, true)
   if (!items.ok) {
     return items
   }
@@ -1433,13 +1453,25 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 const arrayOrAbsent = (value: unknown): boolean => value === undefined || Array.isArray(value)
 
 /**
- * Check a response body's `results` before the parsers read it: an array of non-null objects, whose
- * `columns`, `types` and `values` are arrays when present, and each `values` row an array.
+ * Check a response body before the parsers read its `results`. rqlite reports most failures of a
+ * whole request as HTTP 200 with a top-level `error`, which becomes a QueryError. Otherwise
+ * `results` must be an array of non-null objects, one per statement sent, whose `columns`, `types`
+ * and `values` are arrays when present, and each `values` row an array.
  * @param raw the parsed JSON body
  * @param kind the endpoint, named in the error
- * @returns the result items, or a ConnectionError naming what was wrong
+ * @param expected the number of statements sent, or undefined to skip the count check
+ * @param writes whether the request may carry writes, so a failure leaves its outcome unknown
+ * @returns the result items, or an error naming what was wrong
  */
-function resultItems<Item>(raw: unknown, kind: string): Result<Item[], ConnectionError> {
+function resultItems<Item>(
+  raw: unknown,
+  kind: string,
+  expected: number | undefined,
+  writes: boolean
+): Result<Item[], ClientError> {
+  if (isRecord(raw) && typeof raw.error === "string") {
+    return err(new QueryError(raw.error, { outcomeUnknown: writes }))
+  }
   if (isRecord(raw) && raw.results === undefined) {
     return err(new ConnectionError(`missing results in ${kind} response`))
   }
@@ -1456,6 +1488,13 @@ function resultItems<Item>(raw: unknown, kind: string): Result<Item[], Connectio
     )
   if (!wellFormed) {
     return err(new ConnectionError(`malformed ${kind} response`))
+  }
+  if (expected !== undefined && items.length !== expected) {
+    return err(
+      new ConnectionError(
+        `${kind} response has ${String(items.length)} results for ${String(expected)} statements`
+      )
+    )
   }
   return ok(items as Item[])
 }
