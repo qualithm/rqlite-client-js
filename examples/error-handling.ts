@@ -74,6 +74,11 @@ async function main(): Promise<void> {
       case "AuthenticationError":
         console.log("  Auth issue")
         break
+      default: {
+        // Fails to compile if the client adds an error class this switch doesn't handle.
+        const unhandled: never = tagResult.error
+        throw new Error(`unhandled error: ${String(unhandled)}`)
+      }
     }
   }
 

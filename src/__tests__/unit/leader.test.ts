@@ -181,7 +181,7 @@ describe("RqliteClient leader handling", () => {
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
         expect(ConnectionError.isError(result.error)).toBe(true)
-        expect(result.error.message).toBe("leader redirect")
+        expect(result.error.message).toMatch(/^too many redirects: 3, last to /)
       }
       // 1 initial + 2 redirects = 3 total
       expect(fetchMock).toHaveBeenCalledTimes(3)
