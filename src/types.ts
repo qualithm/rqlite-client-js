@@ -12,15 +12,19 @@ import type { SqlReal } from "./real.js"
 export type ConsistencyLevel = "none" | "weak" | "strong"
 
 /**
- * Freshness options for stale reads when using `none` consistency.
- *
- * The `freshness` value is a duration string (e.g. `"1s"`, `"5m"`) that
- * specifies the maximum staleness allowed for a read.
+ * Bounds on how stale a `none` read may be. A follower that fails them answers with rqlite's
+ * `stale read` error; the leader ignores both and always serves the read.
  */
 export type FreshnessOptions = {
-  /** Maximum staleness duration (e.g. `"1s"`, `"500ms"`, `"5m"`). */
+  /**
+   * The window (e.g. `"1s"`, `"500ms"`, `"5m"`): the node must have heard from the leader within
+   * it. A node that hears heartbeats can still be behind on applying the log.
+   */
   freshness: string
-  /** When true, require the node to have received a heartbeat within the freshness window. */
+  /**
+   * Also require the node to have received the leader's log entries within the window, and to
+   * have applied them up to the leader's commit index.
+   */
   freshnessStrict?: boolean
 }
 
@@ -240,7 +244,11 @@ export type ExecuteOptions = CallOptions & {
   transaction?: boolean
   /** Queue the write on the leader (returns immediately). */
   queue?: boolean
-  /** Wait for queued write to be applied before returning. */
+  /**
+   * With `queue`, block until the queue has flushed this write, without confirming that it
+   * succeeded: a failed statement still returns success. Requires `queue`. The server gives up
+   * shortly before the request timeout, which returns a `QueryError` with `outcomeUnknown` set.
+   */
   wait?: boolean
 }
 

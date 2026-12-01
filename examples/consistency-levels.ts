@@ -4,7 +4,8 @@
  * Demonstrates read consistency control: `none`, `weak`, and `strong` levels,
  * plus freshness options for stale reads.
  *
- * Requires a running rqlite node (`docker compose up -d`).
+ * Requires a running rqlite cluster with a leader at `localhost:4001` and a follower at
+ * `RQLITE_FOLLOWER` (default `localhost:4003`), which serves the freshness read.
  *
  * @example
  * ```bash
@@ -14,7 +15,7 @@
 
 /* eslint-disable no-console */
 
-import { createRqliteClient } from "@qualithm/rqlite-client"
+import { createRqliteClient, QueryError } from "@qualithm/rqlite-client"
 
 async function main(): Promise<void> {
   console.log("=== Consistency Levels ===\n")
@@ -58,16 +59,25 @@ async function main(): Promise<void> {
   }
 
   // --- Freshness: bounded staleness for none-consistency reads ---
-  console.log("\n--- Freshness control ---")
-  const fresh = await client.query("SELECT * FROM readings", undefined, {
+  // The leader ignores freshness, so read from a follower or read-only node. clusterDiscovery is
+  // off so the read stays on that node.
+  console.log("\n--- Freshness control (follower read) ---")
+  const follower = createRqliteClient({
+    host: process.env.RQLITE_FOLLOWER ?? "localhost:4003",
+    clusterDiscovery: false
+  })
+  const fresh = await follower.query("SELECT * FROM readings", undefined, {
     level: "none",
     freshness: { freshness: "5s", freshnessStrict: true }
   })
   if (fresh.ok) {
     console.log(`  Fresh read rows: ${String(fresh.value.values.length)}`)
+  } else if (QueryError.isError(fresh.error) && fresh.error.message === "stale read") {
+    console.log("  Follower is staler than 5s; retry, or read at weak from the leader")
   } else {
-    console.log(`  Freshness requirement not met: ${fresh.error.message}`)
+    console.log(`  Read failed: ${fresh.error.message}`)
   }
+  follower.destroy()
 
   // --- Default consistency from client config ---
   console.log("\n--- Default consistency (from client config: weak) ---")

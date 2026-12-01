@@ -198,7 +198,7 @@ const batch = await client.executeBatch([
 // Queue mode — returns immediately, write applied asynchronously
 await client.execute("INSERT INTO foo(name) VALUES(?)", ["queued"], { queue: true })
 
-// Wait mode — wait for queued write to be applied
+// Wait mode — block until the queue flushes this write; success doesn't mean the write succeeded
 await client.execute("INSERT INTO foo(name) VALUES(?)", ["waited"], { queue: true, wait: true })
 ```
 

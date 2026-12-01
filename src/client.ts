@@ -226,7 +226,12 @@ export class RqliteClient {
     statements: Statement[],
     options?: ExecuteOptions
   ): Promise<Result<ExecuteResult[], RqliteClientError>> {
-    const params = withTimings(buildExecuteParams(options), this.config)
+    const waiting = options?.wait === true
+    if (waiting && options.queue !== true) {
+      return err(new QueryError("wait requires queue"))
+    }
+    const requestTimeout = options?.timeoutMs ?? this.defaultTimeout
+    const params = withTimings(buildExecuteParams(options, requestTimeout), this.config)
     const result = await this.request<RqliteExecuteResponse>({
       method: "POST",
       path: "/db/execute",
@@ -237,6 +242,14 @@ export class RqliteClient {
       idempotent: false
     })
     if (!result.ok) {
+      if (waiting && ConnectionError.isError(result.error) && result.error.status === 408) {
+        return err(
+          new QueryError("queued write did not flush before the timeout", {
+            outcomeUnknown: true,
+            cause: result.error
+          })
+        )
+      }
       return result
     }
     return parseExecuteResponse(
@@ -1152,7 +1165,11 @@ async function handleResponse<T>(
     const read = await readText(response, ERROR_BODY_BYTES, true).catch(() => undefined)
     const body = read?.ok === true && read.text !== "" ? read.text : undefined
     return err(
-      new ConnectionError(`rqlite returned HTTP ${String(response.status)}`, { url, body })
+      new ConnectionError(`rqlite returned HTTP ${String(response.status)}`, {
+        url,
+        body,
+        status: response.status
+      })
     )
   }
 
@@ -1374,7 +1391,10 @@ function withTimings(
 }
 
 /** Build query parameters for execute requests. */
-function buildExecuteParams(options?: ExecuteOptions): Record<string, string> | undefined {
+function buildExecuteParams(
+  options: ExecuteOptions | undefined,
+  requestTimeoutMs: number
+): Record<string, string> | undefined {
   if (options === undefined) {
     return undefined
   }
@@ -1388,8 +1408,20 @@ function buildExecuteParams(options?: ExecuteOptions): Record<string, string> | 
   }
   if (options.wait === true) {
     params.wait = ""
+    // The server answers 408 before the client gives up, so a slow flush reads as one.
+    params.timeout = `${String(waitTimeoutMs(requestTimeoutMs))}ms`
   }
   return Object.keys(params).length > 0 ? params : undefined
+}
+
+/**
+ * The server-side wait for a queue flush: four fifths of the request timeout, so the server's 408
+ * arrives before the client aborts.
+ * @param requestTimeoutMs the request timeout
+ * @returns the wait, in whole milliseconds, at least 1
+ */
+function waitTimeoutMs(requestTimeoutMs: number): number {
+  return Math.max(1, Math.floor((requestTimeoutMs * 4) / 5))
 }
 
 /**
