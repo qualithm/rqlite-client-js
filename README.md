@@ -115,6 +115,13 @@ const client = createRqliteClient({
 })
 ```
 
+`host` and each entry in `hosts` are `host:port` (`localhost:4001`, `10.0.0.5:4001`, `[::1]:4001`);
+the port is required. `host` may carry a scheme only if it matches `tls` (`https://…` with
+`tls: true`, `http://…` without), and the client strips it. The constructor checks the config and
+throws a `ConfigError` naming the field for a malformed host, a `timeout` or `maxResponseBytes` that
+isn't a positive number, or a `maxRetries`, `maxRedirects` or `retryBaseDelay` that isn't a whole
+number of 0 or more.
+
 Seeds in `hosts` are tried on failover whether or not `clusterDiscovery` is on. With `tls: true`,
 every peer must be `https`: a seed written as `http://…` throws a `ConfigError` when the client is
 built, and a peer that `/nodes` advertises as `http://…` is skipped, so credentials and SQL never
