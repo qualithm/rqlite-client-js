@@ -19,7 +19,7 @@
  * @packageDocumentation
  */
 
-import type { RqliteError } from "../errors.js"
+import type { RqliteClientError } from "../errors.js"
 import { ok, type Result } from "../result.js"
 import type { ClusterNode, ExecuteResult, QueryResult, ReadyResult, SqlValue } from "../types.js"
 
@@ -48,11 +48,11 @@ export type MockClientCall = {
 export type MockRqliteClient = {
   /** The mock client instance with the same method signatures as `RqliteClient`. */
   client: {
-    execute: (sql: string, params?: SqlValue[]) => Promise<Result<ExecuteResult, RqliteError>>
-    query: (sql: string, params?: SqlValue[]) => Promise<Result<QueryResult, RqliteError>>
-    status: () => Promise<Result<Record<string, unknown>, RqliteError>>
-    ready: () => Promise<Result<ReadyResult, RqliteError>>
-    nodes: () => Promise<Result<ClusterNode[], RqliteError>>
+    execute: (sql: string, params?: SqlValue[]) => Promise<Result<ExecuteResult, RqliteClientError>>
+    query: (sql: string, params?: SqlValue[]) => Promise<Result<QueryResult, RqliteClientError>>
+    status: () => Promise<Result<Record<string, unknown>, RqliteClientError>>
+    ready: () => Promise<Result<ReadyResult, RqliteClientError>>
+    nodes: () => Promise<Result<ClusterNode[], RqliteClientError>>
   }
   /** Recorded calls to the mock client. */
   calls: MockClientCall[]
@@ -69,7 +69,7 @@ export type MockRqliteClient = {
   /** Set the result returned by `nodes()`. */
   setNodesResult: (result: ClusterNode[]) => void
   /** Set an error result to be returned by all methods. */
-  setError: (error: Result<never, RqliteError>) => void
+  setError: (error: Result<never, RqliteClientError>) => void
   /** Clear any error override so methods return their configured results. */
   clearError: () => void
 }
@@ -94,12 +94,12 @@ export type MockRqliteClient = {
 export function createMockClient(): MockRqliteClient {
   const calls: MockClientCall[] = []
 
-  let executeResult: Result<ExecuteResult, RqliteError> = ok(testFixtures.executeResult)
-  let queryResult: Result<QueryResult, RqliteError> = ok(testFixtures.queryResult)
-  let statusResult: Result<Record<string, unknown>, RqliteError> = ok({ store: {} })
-  let readyResult: Result<ReadyResult, RqliteError> = ok({ ready: true, isLeader: true })
-  let nodesResult: Result<ClusterNode[], RqliteError> = ok([testFixtures.clusterNode])
-  let errorOverride: Result<never, RqliteError> | undefined
+  let executeResult: Result<ExecuteResult, RqliteClientError> = ok(testFixtures.executeResult)
+  let queryResult: Result<QueryResult, RqliteClientError> = ok(testFixtures.queryResult)
+  let statusResult: Result<Record<string, unknown>, RqliteClientError> = ok({ store: {} })
+  let readyResult: Result<ReadyResult, RqliteClientError> = ok({ ready: true, isLeader: true })
+  let nodesResult: Result<ClusterNode[], RqliteClientError> = ok([testFixtures.clusterNode])
+  let errorOverride: Result<never, RqliteClientError> | undefined
 
   return {
     client: {
@@ -148,7 +148,7 @@ export function createMockClient(): MockRqliteClient {
     setNodesResult(result: ClusterNode[]) {
       nodesResult = ok(result)
     },
-    setError(error: Result<never, RqliteError>) {
+    setError(error: Result<never, RqliteClientError>) {
       errorOverride = error
     },
     clearError() {
