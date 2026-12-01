@@ -47,6 +47,29 @@ describe("stringifyJson", () => {
     expect(JSON.parse(text.replace("3]", '"3"]'))).toEqual(["\u0000bigintabc:12", "3"])
   })
 
+  it("writes bigints in named parameters as bare numbers", () => {
+    expect(stringifyJson([["SELECT :id", { id: 9007199254740993n }]])).toBe(
+      '[["SELECT :id",{"id":9007199254740993}]]'
+    )
+  })
+
+  it("writes a bigint as a number even when BigInt has a toJSON polyfill", () => {
+    const proto = BigInt.prototype as { toJSON?: () => string }
+    proto.toJSON = function toJSON(this: bigint) {
+      return this.toString()
+    }
+    try {
+      expect(stringifyJson([1653314298877648934n])).toBe("[1653314298877648934]")
+    } finally {
+      delete proto.toJSON
+    }
+  })
+
+  it("leaves class instances to JSON.stringify", () => {
+    const value = [["INSERT INTO t VALUES(?, ?)", new Date(0), new Uint8Array([1, 2])]]
+    expect(stringifyJson(value)).toBe(JSON.stringify(value))
+  })
+
   it("throws on a value JSON can't encode", () => {
     const circular: unknown[] = []
     circular.push(circular)

@@ -34,9 +34,7 @@ export function parseLosslessJson(text: string): unknown {
 export function stringifyJson(value: unknown): string {
   // A marker no caller's string can carry: JSON.stringify escapes the NUL, and the nonce is fresh.
   const marker = `\u0000bigint${Math.random().toString(36).slice(2)}:`
-  const text = JSON.stringify(value, (_key, item: unknown) =>
-    typeof item === "bigint" ? `${marker}${item.toString()}` : item
-  )
+  const text = JSON.stringify(markBigints(value, marker, new Set()))
   const opening = `"${JSON.stringify(marker).slice(1, -1)}`
   if (!text.includes(opening)) {
     return text
@@ -45,6 +43,35 @@ export function stringifyJson(value: unknown): string {
     const close = part.indexOf('"')
     return out + part.slice(0, close) + part.slice(close + 1)
   })
+}
+
+/**
+ * Replace each `bigint` in arrays and plain objects with its marker string before encoding, so a
+ * caller's `BigInt.prototype.toJSON` polyfill can't turn it into a JSON string first.
+ * @param value the value to walk
+ * @param marker the prefix that marks a bigint's digits
+ * @param seen containers already being walked, so a cycle is left for JSON.stringify to reject
+ * @returns a copy with bigints replaced, sharing everything else
+ */
+function markBigints(value: unknown, marker: string, seen: Set<object>): unknown {
+  if (typeof value === "bigint") {
+    return `${marker}${value.toString()}`
+  }
+  if (typeof value !== "object" || value === null || seen.has(value)) {
+    return value
+  }
+  const proto: unknown = Object.getPrototypeOf(value)
+  if (!Array.isArray(value) && proto !== Object.prototype && proto !== null) {
+    return value
+  }
+  seen.add(value)
+  const marked = Array.isArray(value)
+    ? value.map((item: unknown) => markBigints(item, marker, seen))
+    : Object.fromEntries(
+        Object.entries(value).map(([key, item]) => [key, markBigints(item, marker, seen)])
+      )
+  seen.delete(value)
+  return marked
 }
 
 class LosslessParser {

@@ -128,7 +128,8 @@ export type RqliteConfig = {
   /**
    * Decode integers outside `Number`'s safe range (beyond ±2^53 − 1) as `bigint`, so 64-bit
    * values such as large rowids and nanosecond timestamps read back exactly. Off by default: then
-   * every integer decodes as a `number`, and one beyond the safe range comes back rounded.
+   * every integer decodes as a `number`, and one beyond the safe range comes back rounded. Applies
+   * to every JSON response the client reads, `status()` included.
    */
   bigints?: boolean
   /**
