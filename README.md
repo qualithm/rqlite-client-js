@@ -94,7 +94,7 @@ const client = createRqliteClient({
     username: "admin",
     password: "secret"
   },
-  timeout: 10_000, // default request timeout (ms)
+  timeoutMs: 10_000, // default request timeout
   maxResponseBytes: 64 * 1024 * 1024, // largest response body read
   consistencyLevel: "weak", // default for queries
   freshness: {
@@ -105,7 +105,7 @@ const client = createRqliteClient({
   followRedirects: true, // follow leader redirects
   maxRetries: 3, // retry attempts for transient failures
   maxRedirects: 5, // redirect attempts during leader election
-  retryBaseDelay: 100, // backoff base delay (ms)
+  retryBaseDelayMs: 100, // backoff base delay
   hosts: ["localhost:4003", "localhost:4005"], // additional seed nodes
   clusterDiscovery: true, // discover peers via /nodes after first success
   fetch: customFetch, // custom fetch for mTLS (see examples/mtls.ts)
@@ -118,9 +118,9 @@ const client = createRqliteClient({
 `host` and each entry in `hosts` are `host:port` (`localhost:4001`, `10.0.0.5:4001`, `[::1]:4001`);
 the port is required. `host` may carry a scheme only if it matches `tls` (`https://…` with
 `tls: true`, `http://…` without), and the client strips it. The constructor checks the config and
-throws a `ConfigError` naming the field for a malformed host, a `timeout` or `maxResponseBytes` that
-isn't a positive number, or a `maxRetries`, `maxRedirects` or `retryBaseDelay` that isn't a whole
-number of 0 or more.
+throws a `ConfigError` naming the field for a malformed host, a `timeoutMs` or `maxResponseBytes`
+that isn't a positive number, or a `maxRetries`, `maxRedirects` or `retryBaseDelayMs` that isn't a
+whole number of 0 or more.
 
 Seeds in `hosts` are tried on failover whether or not `clusterDiscovery` is on. With `tls: true`,
 every peer must be `https`: a seed written as `http://…` throws a `ConfigError` when the client is

@@ -53,7 +53,7 @@ async function main(): Promise<void> {
 
   // Handle connection failures gracefully.
   console.log("\n--- Connection failure ---")
-  const offline = createRqliteClient({ host: "localhost:9999", timeout: 2000, maxRetries: 0 })
+  const offline = createRqliteClient({ host: "localhost:9999", timeoutMs: 2000, maxRetries: 0 })
   const fail = await offline.query("SELECT 1")
   if (!fail.ok) {
     console.log(`  Expected failure: ${fail.error.message}`)

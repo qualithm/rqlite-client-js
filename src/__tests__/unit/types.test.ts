@@ -46,7 +46,7 @@ describe("types", () => {
       expect(config.host).toBe("localhost:4001")
       expect(config.tls).toBeUndefined()
       expect(config.auth).toBeUndefined()
-      expect(config.timeout).toBeUndefined()
+      expect(config.timeoutMs).toBeUndefined()
       expect(config.consistencyLevel).toBeUndefined()
       expect(config.freshness).toBeUndefined()
     })
@@ -56,12 +56,12 @@ describe("types", () => {
         host: "rqlite.example.com:4001",
         tls: true,
         auth: { username: "user", password: "pass" },
-        timeout: 5000,
+        timeoutMs: 5000,
         consistencyLevel: "strong",
         freshness: { freshness: "10s" }
       }
       expect(config.tls).toBe(true)
-      expect(config.timeout).toBe(5000)
+      expect(config.timeoutMs).toBe(5000)
     })
   })
 

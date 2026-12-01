@@ -55,8 +55,8 @@ function client(host: string): RqliteClient {
     host,
     hosts: [seedHost],
     clusterDiscovery: false,
-    retryBaseDelay: 1,
-    timeout: 5_000
+    retryBaseDelayMs: 1,
+    timeoutMs: 5_000
   })
 }
 

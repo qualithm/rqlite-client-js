@@ -70,8 +70,8 @@ export type RqliteConfig = {
    * Takes precedence over `auth` when both are set.
    */
   authProvider?: RqliteAuthProvider
-  /** Default request timeout in milliseconds. */
-  timeout?: number
+  /** Default request timeout in milliseconds. Defaults to `10000`. */
+  timeoutMs?: number
   /**
    * Largest response body the client reads, in bytes. A larger body fails the request with
    * `ConnectionError("response too large")` before it is buffered in full. Defaults to 64 MiB.
@@ -88,7 +88,7 @@ export type RqliteConfig = {
   /** Maximum number of leader redirect attempts. Defaults to `5`. */
   maxRedirects?: number
   /** Base delay in milliseconds for exponential backoff between retries. Defaults to `100`. */
-  retryBaseDelay?: number
+  retryBaseDelayMs?: number
   /**
    * Enable cluster discovery via the `/nodes` endpoint.
    *
@@ -207,18 +207,30 @@ export type Statement =
 // Execute Options
 // =============================================================================
 
+/** Options every call takes. */
+export type CallOptions = {
+  /** Request timeout in milliseconds (overrides the client's `timeoutMs`). */
+  timeoutMs?: number
+  /** Abort signal to cancel the request. */
+  signal?: AbortSignal
+}
+
+/** Options for a call that reads. */
+export type ReadOptions = {
+  /** Read consistency level (overrides client default). */
+  level?: ConsistencyLevel
+  /** Freshness options for stale reads (only applies with `none` consistency). */
+  freshness?: FreshnessOptions
+}
+
 /** Options for execute (write) operations. */
-export type ExecuteOptions = {
+export type ExecuteOptions = CallOptions & {
   /** Wrap all statements in a transaction. */
   transaction?: boolean
   /** Queue the write on the leader (returns immediately). */
   queue?: boolean
   /** Wait for queued write to be applied before returning. */
   wait?: boolean
-  /** Request timeout in milliseconds (overrides client default). */
-  timeout?: number
-  /** Abort signal to cancel the request. */
-  signal?: AbortSignal
 }
 
 // =============================================================================
@@ -226,36 +238,22 @@ export type ExecuteOptions = {
 // =============================================================================
 
 /** Options for query (read) operations. */
-export type QueryOptions = {
-  /** Read consistency level (overrides client default). */
-  level?: ConsistencyLevel
-  /** Freshness options for stale reads (only applies with `none` consistency). */
-  freshness?: FreshnessOptions
-  /** Return results as associative objects (column name → value) instead of arrays. */
-  associative?: boolean
-  /** Request timeout in milliseconds (overrides client default). */
-  timeout?: number
-  /** Abort signal to cancel the request. */
-  signal?: AbortSignal
-}
+export type QueryOptions = CallOptions &
+  ReadOptions & {
+    /** Return results as associative objects (column name → value) instead of arrays. */
+    associative?: boolean
+  }
 
 // =============================================================================
 // Request Options
 // =============================================================================
 
 /** Options for unified request (mixed read/write) operations. */
-export type RequestOptions = {
-  /** Wrap all statements in a transaction. */
-  transaction?: boolean
-  /** Read consistency level (overrides client default). */
-  level?: ConsistencyLevel
-  /** Freshness options for stale reads (only applies with `none` consistency). */
-  freshness?: FreshnessOptions
-  /** Request timeout in milliseconds (overrides client default). */
-  timeout?: number
-  /** Abort signal to cancel the request. */
-  signal?: AbortSignal
-}
+export type RequestBatchOptions = CallOptions &
+  ReadOptions & {
+    /** Wrap all statements in a transaction. */
+    transaction?: boolean
+  }
 
 // =============================================================================
 // Request Results
