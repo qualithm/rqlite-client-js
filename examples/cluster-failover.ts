@@ -79,8 +79,9 @@ async function main(): Promise<void> {
     }
   }
 
-  // Disable cluster discovery when a load balancer handles node selection.
-  // The client will only ever talk to the single configured host.
+  // Disable cluster discovery when a load balancer handles node selection, and list no seeds
+  // in hosts: the client then only ever talks to the configured host. Seeds in hosts would
+  // still be tried on failover.
   console.log("\n--- Behind a load balancer (discovery disabled) ---")
   const lbClient = createRqliteClient({
     host: "my-rqlite-lb:4001",
