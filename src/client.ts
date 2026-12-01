@@ -138,8 +138,8 @@ export class RqliteClient {
   /**
    * Destroy the client, aborting all in-flight and future requests.
    *
-   * After calling `destroy()`, all pending requests will reject and any
-   * new requests will fail immediately.
+   * Pending requests stop at once, without retrying, and return a `ConnectionError` "client is
+   * destroyed"; new requests fail the same way immediately.
    */
   destroy(): void {
     this._destroyed = true
@@ -625,6 +625,26 @@ export class RqliteClient {
     }
   }
 
+  /**
+   * The error for a request the client or its caller stopped, or undefined when neither did.
+   * @param url the URL of the attempt
+   * @param signal the caller's signal
+   * @returns a ConnectionError with reason `destroyed` or `aborted`
+   */
+  private stopped(url: string, signal: AbortSignal | undefined): ConnectionError | undefined {
+    if (this._destroyed || this.clientController.signal.aborted) {
+      return new ConnectionError("client is destroyed", { url, reason: "destroyed" })
+    }
+    if (signal?.aborted === true) {
+      return new ConnectionError("request aborted", {
+        url,
+        reason: "aborted",
+        cause: signal.reason
+      })
+    }
+    return undefined
+  }
+
   /** Resolve the `Authorization` header, reusing the cached provider result when present. */
   private async authorization(provider: RqliteAuthProvider): Promise<string> {
     return this.cachedAuthHeader ?? this.refreshAuthorization(provider)
@@ -697,7 +717,7 @@ export class RqliteClient {
   /** Execute an HTTP request against rqlite with redirect following, peer rotation, and retry. */
   private async request<T>(options: HttpCall): Promise<Result<T, ClientError>> {
     if (this._destroyed) {
-      return err(new ConnectionError("client is destroyed"))
+      return err(new ConnectionError("client is destroyed", { reason: "destroyed" }))
     }
 
     const timeout = options.timeoutMs ?? this.defaultTimeout
@@ -733,7 +753,10 @@ export class RqliteClient {
       const headers = this.requestHeaders(auth, options.body !== undefined)
 
       if (attemptCount > 0 && redirectUrl === undefined && lastError !== undefined) {
-        await sleep(jitteredDelay(this.retryBaseDelayMs, attemptCount - 1))
+        const delay = jitteredDelay(this.retryBaseDelayMs, attemptCount - 1)
+        if (!(await sleep(delay, this.clientController.signal, options.signal))) {
+          return err(this.stopped(url, options.signal) ?? lastError)
+        }
       }
 
       const controller = new AbortController()
@@ -787,6 +810,10 @@ export class RqliteClient {
 
         return result
       } catch (error) {
+        const stopped = this.stopped(url, options.signal)
+        if (stopped !== undefined) {
+          return err(stopped)
+        }
         lastError = mapFetchError(error, url)
         // A write that may have reached the server is never sent again: a
         // timed-out write can already be applied, and a second send applies
@@ -819,7 +846,7 @@ export class RqliteClient {
     signal?: AbortSignal
   ): Promise<Result<ReadyResult, ClientError>> {
     if (this._destroyed) {
-      return err(new ConnectionError("client is destroyed"))
+      return err(new ConnectionError("client is destroyed", { reason: "destroyed" }))
     }
 
     const timeout = this.defaultTimeout
@@ -845,7 +872,10 @@ export class RqliteClient {
       const headers = this.requestHeaders(auth, false)
 
       if (attemptCount > 0 && redirectUrl === undefined && lastError !== undefined) {
-        await sleep(jitteredDelay(this.retryBaseDelayMs, attemptCount - 1))
+        const delay = jitteredDelay(this.retryBaseDelayMs, attemptCount - 1)
+        if (!(await sleep(delay, this.clientController.signal, signal))) {
+          return err(this.stopped(url, signal) ?? lastError)
+        }
       }
 
       const controller = new AbortController()
@@ -903,6 +933,10 @@ export class RqliteClient {
 
         return ok({ ready, isLeader })
       } catch (error) {
+        const stopped = this.stopped(url, signal)
+        if (stopped !== undefined) {
+          return err(stopped)
+        }
         lastError = mapFetchError(error, url)
         redirectUrl = undefined
         peerIndex = (peerIndex + 1) % peers.length
@@ -1143,13 +1177,37 @@ function linkSignals(target: AbortController, ...signals: (AbortSignal | undefin
   }
 }
 
-/** Sleep for the given number of milliseconds. */
-async function sleep(ms: number): Promise<void> {
+/**
+ * Sleep for the given number of milliseconds, ending early when any signal aborts.
+ * @param ms the delay
+ * @param signals signals that cut the sleep short
+ * @returns true when the full delay passed, false when a signal aborted
+ */
+async function sleep(ms: number, ...signals: (AbortSignal | undefined)[]): Promise<boolean> {
+  const live = signals.filter((signal): signal is AbortSignal => signal !== undefined)
+  if (live.some((signal) => signal.aborted)) {
+    return false
+  }
   if (ms <= 0) {
-    return
+    return true
   }
   return new Promise((resolve) => {
-    setTimeout(resolve, ms)
+    const finish = (completed: boolean): void => {
+      clearTimeout(timer)
+      for (const signal of live) {
+        signal.removeEventListener("abort", onAbort)
+      }
+      resolve(completed)
+    }
+    const onAbort = (): void => {
+      finish(false)
+    }
+    const timer = setTimeout(() => {
+      finish(true)
+    }, ms)
+    for (const signal of live) {
+      signal.addEventListener("abort", onAbort)
+    }
   })
 }
 
@@ -1362,7 +1420,8 @@ function mapFetchError(error: unknown, url: string): ConnectionError {
   if (error instanceof DOMException && error.name === "AbortError") {
     return new ConnectionError("request timed out", {
       url,
-      cause: error
+      cause: error,
+      reason: "timeout"
     })
   }
 
