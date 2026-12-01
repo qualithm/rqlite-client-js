@@ -35,6 +35,13 @@ describe("config validation", () => {
     expect(() => build(config)).toThrow(field)
   })
 
+  it("rejects a long run of slashes quickly", () => {
+    const started = performance.now()
+    expect(() => build({ host: `h:4001${"/".repeat(100_000)}x` })).toThrow(ConfigError)
+    expect(() => build({ host: `h:4001${"/".repeat(100_000)}` })).not.toThrow()
+    expect(performance.now() - started).toBeLessThan(1_000)
+  })
+
   it("rejects a host whose scheme disagrees with tls", () => {
     expect(() => build({ host: "http://h:4001", tls: true })).toThrow(/host .* says http/)
     expect(() => build({ host: "https://h:4001" })).toThrow(/host .* says https/)

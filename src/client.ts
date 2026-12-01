@@ -965,7 +965,13 @@ function hostPortOf(value: unknown, field: string): string {
   if (typeof value !== "string") {
     throw new ConfigError(`${field} must be a string of the form host:port`)
   }
-  const bare = value.replace(/^https?:\/\//, "").replace(/\/+$/, "")
+  const unschemed = value.replace(/^https?:\/\//, "")
+  // A loop, not /\/+$/: that regex backtracks on a long run of slashes not at the end.
+  let end = unschemed.length
+  while (end > 0 && unschemed[end - 1] === "/") {
+    end--
+  }
+  const bare = unschemed.slice(0, end)
   const match = HOST_PORT.exec(bare)
   const port = match === null ? 0 : Number(match[1])
   if (port < 1 || port > 65535) {
