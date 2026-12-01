@@ -78,8 +78,9 @@ jobs:
           token: ${{ steps.app-token.outputs.token }}
 
       # push-branch retries a push the remote rejects transiently (a GitHub-side
-      # error, not a lease failure), so one bad push no longer leaves the
-      # branches unsynced until the next promotion.
+      # error), so one bad push no longer leaves the branches unsynced until the
+      # next promotion. A lost lease (the branch moved since the fetch) can never
+      # succeed on retry, so it exits 3 at once for the caller to refetch.
       - name: Configure git
         run: |
           git config user.name "github-actions[bot]"
@@ -89,7 +90,17 @@ jobs:
           #!/usr/bin/env bash
           set -uo pipefail
           for attempt in 1 2 3 4; do
-            git push --force-with-lease origin "$1" && exit 0
+            if out=$(git push --force-with-lease origin "$1" 2>&1); then
+              printf '%s\n' "$out"
+              exit 0
+            fi
+            printf '%s\n' "$out" >&2
+            case "$out" in
+              *"stale info"* | *"cannot lock ref"*)
+                echo "::warning::push of $1 lost its lease: origin/$1 moved since the fetch"
+                exit 3
+                ;;
+            esac
             if [ "$attempt" -lt 4 ]; then
               echo "::warning::push of $1 failed (attempt $attempt of 4), retrying"
               sleep $((attempt * 10))
@@ -100,60 +111,77 @@ jobs:
           EOF
           chmod +x "$RUNNER_TEMP/bin/push-branch"
           # realign-development TARGET rebases development onto origin/TARGET
-          # after a squash promotion. Shared by both realign steps below.
+          # after a squash promotion. Shared by both realign steps below. When
+          # development moves mid-run (a PR lands on it), the push loses its lease:
+          # refetch development and realign again from its new tip.
           cat > "$RUNNER_TEMP/bin/realign-development" <<'EOF'
           #!/usr/bin/env bash
           set -uo pipefail
           target="$1"
           upstream="origin/$target"
-          git checkout -q development || exit 1
-          # A squash merge collapses a PR's N commits into one, so the promoted
-          # commits are NOT patch-equivalent to any single development commit and a
-          # plain rebase cannot drop them — it conflicts. When the squash has
-          # drained development (its tree now matches the target) adopt the
-          # target's clean linear history outright.
-          if git diff --quiet "$upstream" development; then
-            if [ "$(git rev-parse development)" = "$(git rev-parse "$upstream")" ]; then
-              echo "development already aligned with $target — nothing to push"
-            else
-              git reset -q --hard "$upstream"
-              push-branch development || exit 1
-              echo "development reset onto $target (identical trees)"
+          realign() {
+            git checkout -q development || return 1
+            # A squash merge collapses a PR's N commits into one, so the promoted
+            # commits are NOT patch-equivalent to any single development commit and a
+            # plain rebase cannot drop them — it conflicts. When the squash has
+            # drained development (its tree now matches the target) adopt the
+            # target's clean linear history outright.
+            if git diff --quiet "$upstream" development; then
+              if [ "$(git rev-parse development)" = "$(git rev-parse "$upstream")" ]; then
+                echo "development already aligned with $target — nothing to push"
+              else
+                git reset -q --hard "$upstream"
+                push-branch development || return $?
+                echo "development reset onto $target (identical trees)"
+              fi
+              return 0
             fi
-            exit 0
-          fi
-          before=$(git rev-parse development)
-          before_tree=$(git rev-parse "development^{tree}")
-          # Commits landed after the promotion. The newest development commit whose
-          # tree equals the target's is the tip of what the squash promoted, so
-          # replay only the commits after it. The result must keep development's
-          # tree; anything else falls through to the plain rebase below.
-          promoted=$(git log --format='%H %T' "$upstream..development" \
-            | awk -v tree="$(git rev-parse "$upstream^{tree}")" '$2 == tree { print $1; exit }')
-          if [ -n "$promoted" ]; then
-            if git rebase -q --onto "$upstream" "$promoted" development \
-              && [ "$(git rev-parse "development^{tree}")" = "$before_tree" ]; then
-              push-branch development || exit 1
-              echo "development realigned onto $target, replaying the commits after the promoted $(git rev-parse --short "$promoted")"
-              exit 0
+            before=$(git rev-parse development)
+            before_tree=$(git rev-parse "development^{tree}")
+            # Commits landed after the promotion. The newest development commit whose
+            # tree equals the target's is the tip of what the squash promoted, so
+            # replay only the commits after it. The result must keep development's
+            # tree; anything else falls through to the plain rebase below.
+            promoted=$(git log --format='%H %T' "$upstream..development" \
+              | awk -v tree="$(git rev-parse "$upstream^{tree}")" '$2 == tree { print $1; exit }')
+            if [ -n "$promoted" ]; then
+              if git rebase -q --onto "$upstream" "$promoted" development \
+                && [ "$(git rev-parse "development^{tree}")" = "$before_tree" ]; then
+                push-branch development || return $?
+                echo "development realigned onto $target, replaying the commits after the promoted $(git rev-parse --short "$promoted")"
+                return 0
+              fi
+              git rebase --abort 2>/dev/null
+              git checkout -q development
+              git reset -q --hard "$before"
+              echo "replaying the commits after the promoted $(git rev-parse --short "$promoted") did not keep development's tree — trying a plain rebase"
             fi
-            git rebase --abort 2>/dev/null
-            git checkout -q development
-            git reset -q --hard "$before"
-            echo "replaying the commits after the promoted $(git rev-parse --short "$promoted") did not keep development's tree — trying a plain rebase"
-          fi
-          if git rebase -q "$upstream"; then
-            if [ "$before" = "$(git rev-parse development)" ]; then
-              echo "development already aligned with $target — nothing to push"
-            else
-              push-branch development || exit 1
-              echo "development realigned onto $target"
+            if git rebase -q "$upstream"; then
+              if [ "$before" = "$(git rev-parse development)" ]; then
+                echo "development already aligned with $target — nothing to push"
+              else
+                push-branch development || return $?
+                echo "development realigned onto $target"
+              fi
+              return 0
             fi
-            exit 0
-          fi
-          conflicts=$(git diff --name-only --diff-filter=U | paste -sd ' ' -)
-          git rebase --abort
-          echo "::error::${GITHUB_REPOSITORY:-this repository}: development conflicts with $target in ${conflicts:-(no conflicting files reported)} — rebase aborted, development left untouched for manual resolution"
+            conflicts=$(git diff --name-only --diff-filter=U | paste -sd ' ' -)
+            git rebase --abort
+            echo "::error::${GITHUB_REPOSITORY:-this repository}: development conflicts with $target in ${conflicts:-(no conflicting files reported)} — rebase aborted, development left untouched for manual resolution"
+            return 1
+          }
+          for attempt in 1 2 3; do
+            realign
+            status=$?
+            [ "$status" -eq 3 ] || exit "$status"
+            if [ "$attempt" -lt 3 ]; then
+              echo "::warning::development moved during the realign onto $target (attempt $attempt of 3), refetching and realigning again"
+              git fetch -q origin development "$target" || exit 1
+              git checkout -q development || exit 1
+              git reset -q --hard origin/development || exit 1
+            fi
+          done
+          echo "::error::development kept moving during the realign onto $target after 3 attempts"
           exit 1
           EOF
           chmod +x "$RUNNER_TEMP/bin/realign-development"
