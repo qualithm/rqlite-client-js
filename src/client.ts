@@ -28,6 +28,7 @@ import type {
   RqliteAuthProvider,
   RqliteConfig,
   RqliteLogger,
+  SqlParam,
   SqlStatement,
   SqlValue,
   Statement
@@ -196,7 +197,7 @@ export class RqliteClient {
    */
   async execute(
     sql: string,
-    params?: SqlValue[],
+    params?: SqlParam[],
     options?: ExecuteOptions
   ): Promise<Result<ExecuteResult, RqliteClientError>> {
     const statement: Statement = params !== undefined ? [sql, ...params] : [sql]
@@ -261,7 +262,7 @@ export class RqliteClient {
    */
   async query(
     sql: string,
-    params?: SqlValue[],
+    params?: SqlParam[],
     options?: QueryOptions
   ): Promise<Result<QueryResult, RqliteClientError>> {
     const statement: Statement = params !== undefined ? [sql, ...params] : [sql]
@@ -325,7 +326,7 @@ export class RqliteClient {
    */
   async *queryPaginated(
     sql: string,
-    params?: SqlValue[],
+    params?: SqlParam[],
     options?: PaginationOptions & QueryOptions
   ): AsyncGenerator<PageResult<QueryResult>, void, undefined> {
     const pageSize = options?.pageSize ?? 100
@@ -335,7 +336,7 @@ export class RqliteClient {
 
     while (hasMore) {
       const paginatedSql = `${sql} LIMIT ? OFFSET ?`
-      const paginatedParams: SqlValue[] = [...(params ?? []), pageSize + 1, offset]
+      const paginatedParams: SqlParam[] = [...(params ?? []), pageSize + 1, offset]
 
       const queryOptions: QueryOptions = {}
       if (options?.level !== undefined) {

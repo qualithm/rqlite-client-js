@@ -5,6 +5,8 @@
  * comes back rounded, and `JSON.stringify` throws on a `bigint`.
  */
 
+import { SqlReal } from "./real.js"
+
 const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER)
 const MIN_SAFE = -MAX_SAFE
 
@@ -26,15 +28,16 @@ export function parseLosslessJson(text: string): unknown {
 }
 
 /**
- * Encode a value as JSON, writing each `bigint` as a bare JSON number.
+ * Encode a value as JSON, writing each `bigint` as a bare JSON integer and each {@link SqlReal} as
+ * a JSON number with a fractional part.
  * @param value the value to encode
  * @returns the JSON text
  * @throws {TypeError} when the value can't be encoded, such as a circular structure
  */
 export function stringifyJson(value: unknown): string {
   // A marker no caller's string can carry: JSON.stringify escapes the NUL, and the nonce is fresh.
-  const marker = `\u0000bigint${Math.random().toString(36).slice(2)}:`
-  const text = JSON.stringify(markBigints(value, marker, new Set()))
+  const marker = `\u0000exact${Math.random().toString(36).slice(2)}:`
+  const text = JSON.stringify(markExact(value, marker, new Set()))
   const opening = `"${JSON.stringify(marker).slice(1, -1)}`
   if (!text.includes(opening)) {
     return text
@@ -46,16 +49,20 @@ export function stringifyJson(value: unknown): string {
 }
 
 /**
- * Replace each `bigint` in arrays and plain objects with its marker string before encoding, so a
- * caller's `BigInt.prototype.toJSON` polyfill can't turn it into a JSON string first.
+ * Replace each `bigint` and {@link SqlReal} in arrays and plain objects with its marker string
+ * before encoding, so a caller's `BigInt.prototype.toJSON` polyfill can't turn it into a JSON string
+ * first, and a real keeps its fractional part.
  * @param value the value to walk
  * @param marker the prefix that marks a bigint's digits
  * @param seen containers already being walked, so a cycle is left for JSON.stringify to reject
  * @returns a copy with bigints replaced, sharing everything else
  */
-function markBigints(value: unknown, marker: string, seen: Set<object>): unknown {
+function markExact(value: unknown, marker: string, seen: Set<object>): unknown {
   if (typeof value === "bigint") {
     return `${marker}${value.toString()}`
+  }
+  if (value instanceof SqlReal) {
+    return `${marker}${value.toJSONText()}`
   }
   if (typeof value !== "object" || value === null || seen.has(value)) {
     return value
@@ -66,9 +73,9 @@ function markBigints(value: unknown, marker: string, seen: Set<object>): unknown
   }
   seen.add(value)
   const marked = Array.isArray(value)
-    ? value.map((item: unknown) => markBigints(item, marker, seen))
+    ? value.map((item: unknown) => markExact(item, marker, seen))
     : Object.fromEntries(
-        Object.entries(value).map(([key, item]) => [key, markBigints(item, marker, seen)])
+        Object.entries(value).map(([key, item]) => [key, markExact(item, marker, seen)])
       )
   seen.delete(value)
   return marked

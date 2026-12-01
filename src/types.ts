@@ -2,6 +2,8 @@
  * Core type definitions for the rqlite client.
  */
 
+import type { SqlReal } from "./real.js"
+
 // =============================================================================
 // Consistency & Freshness
 // =============================================================================
@@ -175,6 +177,9 @@ export type FetchFunction = (input: string | URL | Request, init?: RequestInit) 
 /**
  * A value that can be bound to a parameterised SQL statement.
  *
+ * A whole `number` binds as INTEGER, even one computed as a float, so `SELECT ? / 2` with `3`
+ * returns 1. Wrap it with `real()` to bind it as REAL.
+ *
  * There is no date type. SQLite's date functions (`datetime('now')` and the rest) produce and
  * compare UTC text in `YYYY-MM-DD HH:MM:SS` form, so bind a time in that form, never
  * `Date.toISOString()`: an ISO value compares as text against that form and lands on the wrong
@@ -182,12 +187,15 @@ export type FetchFunction = (input: string | URL | Request, init?: RequestInit) 
  */
 export type SqlValue = string | number | bigint | boolean | null | Uint8Array
 
+/** A value a statement can bind: any {@link SqlValue}, or a number wrapped with `real()`. */
+export type SqlParam = SqlValue | SqlReal
+
 /** A parameterised SQL statement, as an object. The client sends it as `[sql, ...params]`. */
 export type SqlStatement = {
   /** The SQL string with `?` placeholders. */
   sql: string
   /** Positional parameter values. */
-  params?: SqlValue[]
+  params?: SqlParam[]
 }
 
 /**
@@ -199,8 +207,8 @@ export type SqlStatement = {
  */
 export type Statement =
   | string
-  | [sql: string, ...params: SqlValue[]]
-  | [sql: string, named: Record<string, SqlValue>]
+  | [sql: string, ...params: SqlParam[]]
+  | [sql: string, named: Record<string, SqlParam>]
   | SqlStatement
 
 // =============================================================================
