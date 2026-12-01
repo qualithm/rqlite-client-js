@@ -11,7 +11,7 @@ import type {
 } from "../../types"
 
 // qualithm/pm#4904: durations carry their unit, and every reading call builds its read parameters
-// the same way.
+// the same way. qualithm/pm#4918: freshness goes only with level none.
 
 describe("option names", () => {
   it("names durations in milliseconds", () => {
@@ -70,6 +70,48 @@ describe("read parameters", () => {
     expect(urls.map(readParams)).toEqual([
       "level=none&freshness=5s&freshness_strict=",
       "level=none&freshness=5s&freshness_strict=",
+      "level=none&freshness=5s&freshness_strict="
+    ])
+  })
+
+  it.each([
+    ["none", "level=none&freshness=5s&freshness_strict="],
+    ["weak", "level=weak&freshness=-&freshness_strict=-"],
+    ["strong", "level=strong&freshness=-&freshness_strict=-"],
+    [undefined, "level=-&freshness=-&freshness_strict=-"]
+  ] as const)(
+    "sends the default freshness only at level %s when it is none",
+    async (level, want) => {
+      const urls = capture()
+      const client = new RqliteClient({
+        host: "localhost:4001",
+        clusterDiscovery: false,
+        freshness: { freshness: "5s", freshnessStrict: true }
+      })
+
+      await client.query("SELECT 1", undefined, { level })
+      await client.requestBatch([["SELECT 1"]], { level })
+
+      expect(urls.map(readParams)).toEqual([want, want])
+    }
+  )
+
+  it("clears the client's default freshness with a per-call null", async () => {
+    const urls = capture()
+    const client = new RqliteClient({
+      host: "localhost:4001",
+      clusterDiscovery: false,
+      consistencyLevel: "none",
+      freshness: { freshness: "5s", freshnessStrict: true }
+    })
+
+    await client.query("SELECT 1", undefined, { freshness: null })
+    await client.requestBatch([["SELECT 1"]], { freshness: null })
+    await client.query("SELECT 1")
+
+    expect(urls.map(readParams)).toEqual([
+      "level=none&freshness=-&freshness_strict=-",
+      "level=none&freshness=-&freshness_strict=-",
       "level=none&freshness=5s&freshness_strict="
     ])
   })

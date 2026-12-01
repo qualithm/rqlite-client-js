@@ -97,11 +97,6 @@ const client = createRqliteClient({
   timeoutMs: 10_000, // default request timeout
   maxResponseBytes: 64 * 1024 * 1024, // largest response body read
   consistencyLevel: "weak", // default for queries
-  freshness: {
-    // for "none" consistency
-    freshness: "5s",
-    freshnessStrict: true
-  },
   followRedirects: true, // follow leader redirects
   maxRetries: 3, // retry attempts for transient failures
   maxRedirects: 5, // redirect attempts during leader election
@@ -264,7 +259,7 @@ const row = await client.query("SELECT * FROM foo WHERE id = ?", [1])
 // With consistency level
 const strong = await client.query("SELECT * FROM foo", undefined, { level: "strong" })
 
-// Freshness for stale reads
+// Freshness bounds a stale read; it applies only at "none", and the leader ignores it
 const fresh = await client.query("SELECT * FROM foo", undefined, {
   level: "none",
   freshness: { freshness: "1s", freshnessStrict: true }
