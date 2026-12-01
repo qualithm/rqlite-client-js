@@ -551,6 +551,7 @@ export class RqliteClient {
     })
       .then(async (response) => {
         if (!response.ok) {
+          await discard(response)
           return
         }
         const scheme = this.config.tls === true ? "https" : "http"
@@ -720,6 +721,7 @@ export class RqliteClient {
         // Handle leader redirects (301/307)
         const redirectResult = this.maybeRedirect(response)
         if (redirectResult !== undefined) {
+          await discard(response)
           if (!redirectResult.ok) {
             return redirectResult
           }
@@ -732,6 +734,7 @@ export class RqliteClient {
         // A rotated credential is adopted here: re-resolve once and replay the request.
         const refreshed = await this.maybeReauth(response.status, reauthed)
         if (refreshed !== undefined) {
+          await discard(response)
           reauthed = true
           auth = refreshed
           continue
@@ -829,6 +832,7 @@ export class RqliteClient {
         // Handle leader redirects
         const redirectResult = this.maybeRedirect(response)
         if (redirectResult !== undefined) {
+          await discard(response)
           if (!redirectResult.ok) {
             return redirectResult
           }
@@ -838,6 +842,9 @@ export class RqliteClient {
           continue
         }
 
+        if (response.status === 401 || response.status === 403) {
+          await discard(response)
+        }
         if (response.status === 401) {
           const refreshed = await this.maybeReauth(response.status, reauthed)
           if (refreshed !== undefined) {
@@ -1120,10 +1127,12 @@ async function handleResponse<T>(
   parse: JsonParser | undefined
 ): Promise<Result<T, ClientError>> {
   if (response.status === 401) {
+    await discard(response)
     return err(new AuthenticationError("unauthorized"))
   }
 
   if (response.status === 403) {
+    await discard(response)
     return err(new AuthenticationError("forbidden"))
   }
 
@@ -1221,6 +1230,19 @@ function encodeBody(body: unknown): Result<string | undefined, QueryError> {
     return ok(stringifyJson(body))
   } catch (error) {
     return err(new QueryError("statements cannot be encoded as json", { cause: error }))
+  }
+}
+
+/**
+ * Cancel a response body the client won't read, so the runtime can release its connection. Node's
+ * fetch holds a pooled connection until the body is consumed or collected.
+ * @param response the response being dropped
+ */
+async function discard(response: Response): Promise<void> {
+  // A custom fetch may hand back a response with no body stream.
+  const stream = response.body as ReadableStream<Uint8Array> | null | undefined
+  if (stream !== null && stream !== undefined && !response.bodyUsed) {
+    await stream.cancel().catch(() => undefined)
   }
 }
 
