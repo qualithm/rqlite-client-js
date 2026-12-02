@@ -68,7 +68,7 @@
     "start": "bun run src/index.ts",
     "test:coverage": "vitest run --coverage",
     "test:coverage:unit": "vitest run --coverage src/__tests__/unit",
-    "test:integration": "vitest run src/__tests__/integration",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
     "test:unit": "vitest run src/__tests__/unit",
     "test:watch": "vitest",
     "test": "vitest run src/__tests__/unit",
