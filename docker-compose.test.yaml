@@ -11,3 +11,17 @@ services:
       timeout: 5s
       retries: 10
       start_period: 5s
+  rqlite-auth:
+    image: rqlite/rqlite:10.6.6@sha256:e98baaf915dcbb0abb43f6ef0c1ba7c1dc35efb3d0e63ecd42f313f7fecb7f0d
+    ports:
+      - "127.0.0.1::4001"
+    volumes:
+      - ./src/__tests__/integration/auth.json:/config/auth.json:ro
+    command: >
+      -node-id=1 -http-addr=0.0.0.0:4001 -raft-addr=0.0.0.0:4002 -auth=/config/auth.json
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:4001/readyz"]
+      interval: 2s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
