@@ -831,6 +831,13 @@ export class RqliteClient {
       }
     }
 
+    if (redirects > this.maxRedirects && redirectUrl !== undefined) {
+      return err(
+        new ConnectionError(`too many redirects: ${String(redirects)}, last to ${redirectUrl}`, {
+          url: redirectUrl
+        })
+      )
+    }
     return err(lastError ?? new ConnectionError("max retries exceeded"))
   }
 
@@ -947,6 +954,13 @@ export class RqliteClient {
       }
     }
 
+    if (redirects > this.maxRedirects && redirectUrl !== undefined) {
+      return err(
+        new ConnectionError(`too many redirects: ${String(redirects)}, last to ${redirectUrl}`, {
+          url: redirectUrl
+        })
+      )
+    }
     return err(lastError ?? new ConnectionError("max retries exceeded"))
   }
 }
@@ -1252,8 +1266,12 @@ async function handleResponse<T>(
       return err(new ConnectionError("response too large", { url }))
     }
     return ok(read.value as T)
-  } catch {
-    return err(new ConnectionError("failed to parse response as JSON", { url }))
+  } catch (error) {
+    // An abort while reading the body is the request's timeout, cancel or destroy, not bad JSON.
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw error
+    }
+    return err(new ConnectionError("failed to parse response as JSON", { url, cause: error }))
   }
 }
 
@@ -1448,12 +1466,46 @@ type RqliteExecuteResponse = {
   error?: string
 }
 
+/** rqlite's structured per-statement error, sent instead of or beside `error`. */
+type RqliteErrorV2 = {
+  message?: string
+  sqlite?: { code?: number; extended_code?: number }
+}
+
+/** The error fields every per-statement result item may carry. */
+type RqliteItemError = {
+  error?: string
+  error_v2?: RqliteErrorV2
+}
+
+/**
+ * The error a per-statement result reports, from `error_v2` first, then `error`.
+ * @param item the result item
+ * @param statementIndex its index in the batch
+ * @returns the error, or undefined when the statement succeeded
+ */
+function itemError(item: RqliteItemError, statementIndex: number): QueryError | undefined {
+  const v2 = isRecord(item.error_v2) ? item.error_v2 : undefined
+  if (v2 === undefined && item.error === undefined) {
+    return undefined
+  }
+  const message =
+    typeof v2?.message === "string" && v2.message !== ""
+      ? v2.message
+      : (item.error ?? "statement failed")
+  const sqlite = isRecord(v2?.sqlite) ? v2.sqlite : undefined
+  return new QueryError(message, {
+    statementIndex,
+    code: typeof sqlite?.code === "number" ? sqlite.code : undefined,
+    extendedCode: typeof sqlite?.extended_code === "number" ? sqlite.extended_code : undefined
+  })
+}
+
 /** A single result item from rqlite's execute response. */
-type RqliteExecuteResultItem = {
+type RqliteExecuteResultItem = RqliteItemError & {
   last_insert_id?: number | bigint
   rows_affected?: number
   time?: number
-  error?: string
 }
 
 /** Add `timings` to a request's query parameters when the client asks rqlite for timings. */
@@ -1516,8 +1568,9 @@ function parseExecuteResponse(
 
   const results: ExecuteResult[] = []
   for (const [statementIndex, item] of items.value.entries()) {
-    if (item.error !== undefined) {
-      return err(new QueryError(item.error, { statementIndex }))
+    const failure = itemError(item, statementIndex)
+    if (failure !== undefined) {
+      return err(failure)
     }
     results.push({
       lastInsertId: item.last_insert_id ?? 0,
@@ -1539,12 +1592,11 @@ type RqliteQueryResponse = {
 }
 
 /** A single result item from rqlite's query response. */
-type RqliteQueryResultItem = {
+type RqliteQueryResultItem = RqliteItemError & {
   columns?: string[]
   types?: string[]
   values?: SqlValue[][]
   time?: number
-  error?: string
 }
 
 /** Build query parameters for query requests. */
@@ -1600,8 +1652,9 @@ function parseQueryResponse(raw: unknown, expected: number): Result<QueryResult[
 
   const results: QueryResult[] = []
   for (const [statementIndex, item] of items.value.entries()) {
-    if (item.error !== undefined) {
-      return err(new QueryError(item.error, { statementIndex }))
+    const failure = itemError(item, statementIndex)
+    if (failure !== undefined) {
+      return err(failure)
     }
     results.push({
       columns: item.columns ?? [],
@@ -1624,14 +1677,13 @@ type RqliteRequestResponse = {
 }
 
 /** A single result item from rqlite's request response — may be execute or query shaped. */
-type RqliteRequestResultItem = {
+type RqliteRequestResultItem = RqliteItemError & {
   last_insert_id?: number | bigint
   rows_affected?: number
   columns?: string[]
   types?: string[]
   values?: SqlValue[][]
   time?: number
-  error?: string
 }
 
 /** Build query parameters for unified request operations. */
@@ -1697,8 +1749,9 @@ function parseRequestResponse(
   const results: RequestResult[] = []
   for (let i = 0; i < items.value.length; i++) {
     const item = items.value[i]
-    if (item.error !== undefined) {
-      return err(new QueryError(item.error, { statementIndex: i }))
+    const failure = itemError(item, i)
+    if (failure !== undefined) {
+      return err(failure)
     }
 
     const sql = extractSql(statements[i])
