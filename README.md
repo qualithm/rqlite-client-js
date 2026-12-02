@@ -491,22 +491,35 @@ if (!result.ok) {
 ### Testing with the Mock Client
 
 `@qualithm/rqlite-client/testing` provides a mock client that records calls and returns results you
-set, plus frozen `testFixtures`. Each call returns a fresh copy, so one test's mutation never
-reaches another.
+set or script, plus frozen `testFixtures`. Each call returns a fresh copy, so one test's mutation
+never reaches another.
+
+Type the code under test with `RqliteClientLike`, which both `RqliteClient` and the mock satisfy,
+instead of casting a hand-built fake to `RqliteClient`. The mock has every public client method and
+records each call with its options.
 
 ```ts
-import { ConnectionError, err } from "@qualithm/rqlite-client"
+import { ConnectionError, err, ok, type RqliteClientLike } from "@qualithm/rqlite-client"
 import { createMockClient, testFixtures } from "@qualithm/rqlite-client/testing"
+
+async function loadUser(db: RqliteClientLike, id: number) {
+  return db.query("SELECT * FROM users WHERE id = ?", [id], { level: "strong" })
+}
 
 const mock = createMockClient()
 mock.setQueryResult(testFixtures.queryResult)
 
-const result = await mock.client.query("SELECT * FROM users WHERE id = ?", [1])
-// result.ok → true; mock.calls → [{ method: "query", sql: "SELECT …", params: [1] }]
+const result = await loadUser(mock.client, 1)
+// result.ok → true
+// mock.calls → [{ method: "query", sql: "SELECT …", params: [1], options: { level: "strong" } }]
 
+// Script a sequence: n counts this method's calls from 1.
+mock.on("query", (_call, n) =>
+  n <= 2 ? err(new ConnectionError("down")) : ok(testFixtures.queryResult)
+)
+
+// Or fail every method until clearError().
 mock.setError(err(new ConnectionError("down")))
-const failed = await mock.client.execute("INSERT INTO users(name) VALUES(?)", ["Bob"])
-// failed.ok → false
 ```
 
 ## API Reference
