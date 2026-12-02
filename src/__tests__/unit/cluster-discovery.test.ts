@@ -97,8 +97,8 @@ describe("Cluster Discovery", () => {
         host: "localhost:4001",
         hosts: ["localhost:4003"],
         maxRetries: 2,
-        retryBaseDelay: 0,
-        timeout: 1000
+        retryBaseDelayMs: 0,
+        timeoutMs: 1000
       })
 
       const result = await client.execute("INSERT INTO foo VALUES(1)")
@@ -123,8 +123,8 @@ describe("Cluster Discovery", () => {
         host: "localhost:4001",
         hosts: ["localhost:4001"], // duplicate of primary
         maxRetries: 2,
-        retryBaseDelay: 0,
-        timeout: 100
+        retryBaseDelayMs: 0,
+        timeoutMs: 100
       })
 
       const result = await client.execute("INSERT INTO foo VALUES(1)")
@@ -149,8 +149,8 @@ describe("Cluster Discovery", () => {
         host: "localhost:4001",
         hosts: ["localhost:4003", "localhost:4005"],
         maxRetries: 2,
-        retryBaseDelay: 0,
-        timeout: 100
+        retryBaseDelayMs: 0,
+        timeoutMs: 100
       })
 
       const result = await client.execute("INSERT INTO foo VALUES(1)")
@@ -278,6 +278,45 @@ describe("Cluster Discovery", () => {
       expect(fetchMock).toHaveBeenCalledTimes(2)
     })
 
+    it("skips a down node that has no api_addr", async () => {
+      const nodesData = {
+        "2": {
+          id: "2",
+          api_addr: "localhost:4003",
+          addr: "localhost:4004",
+          leader: true,
+          reachable: true
+        },
+        "3": {
+          addr: "localhost:4006",
+          leader: false,
+          reachable: false,
+          error: "connection refused"
+        }
+      }
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(createMockResponse(successResponse()))
+        .mockResolvedValueOnce(createMockResponse({ ok: true, status: 200, data: nodesData }))
+        .mockImplementation(networkError)
+      vi.stubGlobal("fetch", fetchMock)
+
+      const client = new RqliteClient({
+        host: "localhost:4001",
+        clusterDiscovery: true,
+        maxRetries: 3,
+        retryBaseDelayMs: 0
+      })
+
+      await client.execute("INSERT INTO foo VALUES(1)")
+      await vi.runAllTimersAsync()
+      await client.execute("INSERT INTO foo VALUES(2)")
+
+      const urls = fetchMock.mock.calls.slice(2).map((call) => String(call[0]))
+      expect(urls.some((url) => url.includes("localhost:4003"))).toBe(true)
+      expect(urls.every((url) => !url.includes("undefined") && !url.includes("4006"))).toBe(true)
+    })
+
     it("keeps the peer list when the /nodes body is past the size cap", async () => {
       const nodesData = {
         "2": {
@@ -301,7 +340,7 @@ describe("Cluster Discovery", () => {
         host: "localhost:4001",
         clusterDiscovery: true,
         maxRetries: 3,
-        retryBaseDelay: 0,
+        retryBaseDelayMs: 0,
         maxResponseBytes: 4096
       })
 
@@ -330,7 +369,7 @@ describe("Cluster Discovery", () => {
       const client = new RqliteClient({
         host: "localhost:4001",
         clusterDiscovery: true,
-        timeout: 100
+        timeoutMs: 100
       })
 
       // Should not throw — discovery is fire-and-forget
@@ -382,7 +421,7 @@ describe("Cluster Discovery", () => {
         host: "localhost:4001",
         clusterDiscovery: true,
         maxRetries: 3,
-        retryBaseDelay: 0
+        retryBaseDelayMs: 0
       })
 
       await client.execute("INSERT INTO foo VALUES(1)")
@@ -427,7 +466,7 @@ describe("Cluster Discovery", () => {
         host: "localhost:4001",
         clusterDiscovery: true,
         maxRetries: 3,
-        retryBaseDelay: 0
+        retryBaseDelayMs: 0
       })
 
       await client.execute("INSERT INTO foo VALUES(1)")
@@ -451,7 +490,8 @@ describe("Cluster Discovery", () => {
   // ---------------------------------------------------------------------------
 
   describe("clusterDiscovery disabled", () => {
-    it("uses only the primary host even when hosts is provided", async () => {
+    // Seeds stay the failover pool when discovery is off; an empty hosts pins the client to host.
+    it("fails over from host to each seed in order when discovery is off", async () => {
       const fetchMock = vi
         .fn()
         .mockImplementationOnce(networkError)
@@ -464,16 +504,41 @@ describe("Cluster Discovery", () => {
         hosts: ["localhost:4003", "localhost:4005"],
         clusterDiscovery: false,
         maxRetries: 2,
-        retryBaseDelay: 0,
-        timeout: 100
+        retryBaseDelayMs: 0,
+        timeoutMs: 100
       })
 
       const result = await client.execute("INSERT INTO foo VALUES(1)")
 
       expect(isErr(result)).toBe(true)
-      // With discovery disabled, seeds are still tried (they are in the initial peer list)
-      // The peer list is built from host + hosts regardless; discovery only controls /nodes refresh.
-      expect(fetchMock).toHaveBeenCalledTimes(3)
+      expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+        "http://localhost:4001/db/execute",
+        "http://localhost:4003/db/execute",
+        "http://localhost:4005/db/execute"
+      ])
+    })
+
+    it("talks only to host when discovery is off and hosts is empty", async () => {
+      const fetchMock = vi
+        .fn()
+        .mockImplementationOnce(networkError)
+        .mockImplementationOnce(networkError)
+        .mockImplementationOnce(networkError)
+      vi.stubGlobal("fetch", fetchMock)
+
+      const client = new RqliteClient({
+        host: "localhost:4001",
+        clusterDiscovery: false,
+        maxRetries: 2,
+        retryBaseDelayMs: 0,
+        timeoutMs: 100
+      })
+
+      await client.execute("INSERT INTO foo VALUES(1)")
+
+      expect(new Set(fetchMock.mock.calls.map(([url]) => String(url)))).toEqual(
+        new Set(["http://localhost:4001/db/execute"])
+      )
     })
 
     it("returns error after maxRetries when all peers fail", async () => {
@@ -484,8 +549,8 @@ describe("Cluster Discovery", () => {
         host: "localhost:4001",
         clusterDiscovery: false,
         maxRetries: 1,
-        retryBaseDelay: 0,
-        timeout: 100
+        retryBaseDelayMs: 0,
+        timeoutMs: 100
       })
 
       const result = await client.execute("INSERT INTO foo VALUES(1)")
@@ -557,7 +622,7 @@ describe("Cluster Discovery", () => {
         tls: true,
         clusterDiscovery: false,
         maxRetries: 2,
-        retryBaseDelay: 0
+        retryBaseDelayMs: 0
       })
 
       const result = await client.execute("INSERT INTO foo VALUES(1)")
@@ -585,7 +650,7 @@ describe("Cluster Discovery", () => {
         host: "localhost:4001",
         tls: true,
         maxRetries: 5,
-        retryBaseDelay: 0,
+        retryBaseDelayMs: 0,
         auth: { username: "admin", password: "secret" },
         logger
       })
@@ -654,7 +719,7 @@ describe("Cluster Discovery", () => {
         host: "localhost:4001",
         tls: true,
         maxRetries: 5,
-        retryBaseDelay: 0
+        retryBaseDelayMs: 0
       })
 
       await client.execute("INSERT INTO foo VALUES(1)")
@@ -704,7 +769,7 @@ describe("Cluster Discovery", () => {
         hosts: ["http://localhost:4003"],
         tls: false,
         maxRetries: 3,
-        retryBaseDelay: 0,
+        retryBaseDelayMs: 0,
         logger
       })
 

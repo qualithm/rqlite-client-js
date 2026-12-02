@@ -299,6 +299,7 @@ describe("RqliteClient query", () => {
       const client = createClient()
 
       await client.query("SELECT 1", undefined, {
+        level: "none",
         freshness: { freshness: "1s" }
       })
 
@@ -315,6 +316,7 @@ describe("RqliteClient query", () => {
       const client = createClient()
 
       await client.query("SELECT 1", undefined, {
+        level: "none",
         freshness: { freshness: "5s", freshnessStrict: true }
       })
 
@@ -357,7 +359,7 @@ describe("RqliteClient query", () => {
         status: 200,
         data: { results: [{ columns: [], types: [], values: [], time: 0 }] }
       })
-      const client = createClient({ freshness: { freshness: "2s" } })
+      const client = createClient({ consistencyLevel: "none", freshness: { freshness: "2s" } })
 
       await client.query("SELECT 1")
 

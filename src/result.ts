@@ -1,3 +1,5 @@
+import { DuplicateColumnError } from "./errors.js"
+
 /**
  * Discriminated union for operations that can fail.
  *
@@ -54,9 +56,67 @@ export function isErr<T, E>(result: Result<T, E>): result is Err<E> {
 }
 
 /**
+ * What to do when a result has two columns with the same name, as an unaliased join gives:
+ * - `"error"` (default): throw a {@link DuplicateColumnError} naming them
+ * - `"suffix"`: keep the first under its name and name the others `name_2`, `name_3`, …
+ * - `"last"`: keep only the last value, as a plain object assignment would
+ */
+export type DuplicateColumns = "error" | "suffix" | "last"
+
+/** Options for {@link toRows} and {@link toRowsPaginated}. */
+export type ToRowsOptions = {
+  /** What to do with duplicate column names. Defaults to `"error"`. */
+  onDuplicate?: DuplicateColumns
+}
+
+/**
+ * The key each column gets in a row object, after handling duplicate names.
+ * @param columns the result's column names
+ * @param onDuplicate what to do with a duplicate
+ * @returns one key per column
+ * @throws {DuplicateColumnError} when a name repeats and `onDuplicate` is `"error"`
+ */
+function rowKeys(columns: string[], onDuplicate: DuplicateColumns): string[] {
+  const seen = new Map<string, number>()
+  for (const name of columns) {
+    seen.set(name, (seen.get(name) ?? 0) + 1)
+  }
+  const duplicates = [...seen].filter(([, count]) => count > 1).map(([name]) => name)
+  if (duplicates.length === 0 || onDuplicate === "last") {
+    return columns
+  }
+  if (onDuplicate === "error") {
+    throw new DuplicateColumnError(duplicates)
+  }
+  const taken = new Set(columns)
+  const used = new Map<string, number>()
+  return columns.map((name) => {
+    const n = (used.get(name) ?? 0) + 1
+    used.set(name, n)
+    if (n === 1) {
+      return name
+    }
+    let suffix = n
+    while (taken.has(`${name}_${String(suffix)}`)) {
+      suffix++
+    }
+    const key = `${name}_${String(suffix)}`
+    taken.add(key)
+    return key
+  })
+}
+
+/**
  * Convert a {@link QueryResult} (array format) into an array of row objects.
  *
- * Each row is a `Record<string, SqlValue>` keyed by column name.
+ * Each row is a `Record<string, SqlValue>` keyed by column name. Two columns with the same name
+ * (`SELECT a.id, b.id`, or `SELECT *` over a join) throw by default: alias them in the SQL, or
+ * pass `onDuplicate`.
+ *
+ * @param result the query result
+ * @param options what to do with duplicate column names
+ * @returns one object per row
+ * @throws {DuplicateColumnError} when a column name repeats and `onDuplicate` is `"error"`
  *
  * @example
  * ```ts
@@ -67,11 +127,15 @@ export function isErr<T, E>(result: Result<T, E>): result is Err<E> {
  * }
  * ```
  */
-export function toRows(result: {
-  columns: string[]
-  values: unknown[][]
-}): Record<string, unknown>[] {
-  const { columns, values } = result
+export function toRows<T extends Record<string, unknown> = Record<string, unknown>>(
+  result: {
+    columns: string[]
+    values: unknown[][]
+  },
+  options?: ToRowsOptions
+): T[] {
+  const { values } = result
+  const columns = rowKeys(result.columns, options?.onDuplicate ?? "error")
   return values.map((row) => {
     const obj: Record<string, unknown> = {}
     for (let i = 0; i < columns.length; i++) {
@@ -84,7 +148,7 @@ export function toRows(result: {
         configurable: true
       })
     }
-    return obj
+    return obj as T
   })
 }
 
@@ -92,7 +156,13 @@ export function toRows(result: {
  * Convert a paginated {@link QueryResult} page into an array of row objects.
  *
  * Returns a {@link PageResult} whose `rows` field is an array of
- * `Record<string, unknown>` objects keyed by column name.
+ * `Record<string, unknown>` objects keyed by column name. Duplicate column names are handled as
+ * {@link toRows} does.
+ *
+ * @param page the page of query results
+ * @param options what to do with duplicate column names
+ * @returns the page with keyed rows
+ * @throws {DuplicateColumnError} when a column name repeats and `onDuplicate` is `"error"`
  *
  * @example
  * ```ts
@@ -103,14 +173,19 @@ export function toRows(result: {
  * }
  * ```
  */
-export function toRowsPaginated(page: {
-  rows: { columns: string[]; values: unknown[][] }
-  offset: number
-  hasMore: boolean
-  pageSize: number
-}): {
+// T only names the row type, so callers get typed rows without a cast.
+// eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters
+export function toRowsPaginated<T extends Record<string, unknown> = Record<string, unknown>>(
+  page: {
+    rows: { columns: string[]; values: unknown[][] }
+    offset: number
+    hasMore: boolean
+    pageSize: number
+  },
+  options?: ToRowsOptions
+): {
   /** Row objects keyed by column name. */
-  rows: Record<string, unknown>[]
+  rows: T[]
   /** The offset of this page (0-based). */
   offset: number
   /** Whether more pages are available after this one. */
@@ -119,7 +194,7 @@ export function toRowsPaginated(page: {
   pageSize: number
 } {
   return {
-    rows: toRows(page.rows),
+    rows: toRows<T>(page.rows, options),
     offset: page.offset,
     hasMore: page.hasMore,
     pageSize: page.pageSize

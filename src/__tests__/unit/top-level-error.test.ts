@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { RqliteClient } from "../../client"
 import { ConnectionError, QueryError } from "../../errors"
 import type { Result } from "../../result"
+import type { Statement } from "../../types"
 
 // rqlite answers most failures of a whole request with HTTP 200, an empty `results` and a
 // top-level `error` (qualithm/pm#4774).
@@ -33,7 +34,7 @@ function errorOf(result: Result<unknown, Error>): Error {
   return result.error
 }
 
-const TWO = [["INSERT INTO foo VALUES(1)"], ["SELECT * FROM foo"]]
+const TWO: Statement[] = [["INSERT INTO foo VALUES(1)"], ["SELECT * FROM foo"]]
 
 describe("a top-level error in a 200 response", () => {
   afterEach(() => {

@@ -310,9 +310,10 @@ describe("RqliteClient queryPaginated", () => {
 
     for await (const _page of client.queryPaginated("SELECT id FROM t", [], {
       pageSize: 10,
+      level: "none",
       freshness: { freshness: "2s" },
       associative: true,
-      timeout: 5000,
+      timeoutMs: 5000,
       signal: controller.signal
     })) {
       // consume

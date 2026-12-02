@@ -2,6 +2,8 @@
  * Core type definitions for the rqlite client.
  */
 
+import type { SqlReal } from "./real.js"
+
 // =============================================================================
 // Consistency & Freshness
 // =============================================================================
@@ -10,15 +12,19 @@
 export type ConsistencyLevel = "none" | "weak" | "strong"
 
 /**
- * Freshness options for stale reads when using `none` consistency.
- *
- * The `freshness` value is a duration string (e.g. `"1s"`, `"5m"`) that
- * specifies the maximum staleness allowed for a read.
+ * Bounds on how stale a `none` read may be. A follower that fails them answers with rqlite's
+ * `stale read` error; the leader ignores both and always serves the read.
  */
 export type FreshnessOptions = {
-  /** Maximum staleness duration (e.g. `"1s"`, `"500ms"`, `"5m"`). */
+  /**
+   * The window (e.g. `"1s"`, `"500ms"`, `"5m"`): the node must have heard from the leader within
+   * it. A node that hears heartbeats can still be behind on applying the log.
+   */
   freshness: string
-  /** When true, require the node to have received a heartbeat within the freshness window. */
+  /**
+   * Also require the node to have received the leader's log entries within the window, and to
+   * have applied them up to the leader's commit index.
+   */
   freshnessStrict?: boolean
 }
 
@@ -70,8 +76,8 @@ export type RqliteConfig = {
    * Takes precedence over `auth` when both are set.
    */
   authProvider?: RqliteAuthProvider
-  /** Default request timeout in milliseconds. */
-  timeout?: number
+  /** Default request timeout in milliseconds. Defaults to `10000`. */
+  timeoutMs?: number
   /**
    * Largest response body the client reads, in bytes. A larger body fails the request with
    * `ConnectionError("response too large")` before it is buffered in full. Defaults to 64 MiB.
@@ -79,7 +85,7 @@ export type RqliteConfig = {
   maxResponseBytes?: number
   /** Default consistency level for queries. */
   consistencyLevel?: ConsistencyLevel
-  /** Default freshness options for stale reads. */
+  /** Default freshness options for stale reads, sent only when a read's level is `none`. */
   freshness?: FreshnessOptions
   /** Automatically follow leader redirects (HTTP 301/307). Defaults to `true`. */
   followRedirects?: boolean
@@ -88,7 +94,7 @@ export type RqliteConfig = {
   /** Maximum number of leader redirect attempts. Defaults to `5`. */
   maxRedirects?: number
   /** Base delay in milliseconds for exponential backoff between retries. Defaults to `100`. */
-  retryBaseDelay?: number
+  retryBaseDelayMs?: number
   /**
    * Enable cluster discovery via the `/nodes` endpoint.
    *
@@ -96,8 +102,8 @@ export type RqliteConfig = {
    * list by calling `/nodes` in the background. On subsequent network failures the
    * client rotates through all known peers rather than retrying a single host.
    *
-   * Set to `false` when a load balancer or Kubernetes service handles node selection,
-   * so the client communicates only with the configured `host`.
+   * Set to `false` when a load balancer or Kubernetes service handles node selection. Seeds in
+   * `hosts` are still tried on failover, so leave `hosts` empty to talk only to `host`.
    */
   clusterDiscovery?: boolean
   /**
@@ -175,6 +181,9 @@ export type FetchFunction = (input: string | URL | Request, init?: RequestInit) 
 /**
  * A value that can be bound to a parameterised SQL statement.
  *
+ * A whole `number` binds as INTEGER, even one computed as a float, so `SELECT ? / 2` with `3`
+ * returns 1. Wrap it with `real()` to bind it as REAL.
+ *
  * There is no date type. SQLite's date functions (`datetime('now')` and the rest) produce and
  * compare UTC text in `YYYY-MM-DD HH:MM:SS` form, so bind a time in that form, never
  * `Date.toISOString()`: an ISO value compares as text against that form and lands on the wrong
@@ -182,30 +191,65 @@ export type FetchFunction = (input: string | URL | Request, init?: RequestInit) 
  */
 export type SqlValue = string | number | bigint | boolean | null | Uint8Array
 
-/** A parameterised SQL statement. */
+/** A value a statement can bind: any {@link SqlValue}, or a number wrapped with `real()`. */
+export type SqlParam = SqlValue | SqlReal
+
+/** A parameterised SQL statement, as an object. The client sends it as `[sql, ...params]`. */
 export type SqlStatement = {
   /** The SQL string with `?` placeholders. */
   sql: string
   /** Positional parameter values. */
-  params?: SqlValue[]
+  params?: SqlParam[]
 }
+
+/**
+ * One statement in a batch:
+ * - a bare SQL string
+ * - `[sql, ...params]` with positional `?` parameters
+ * - `[sql, { name: value }]` with named `:name` parameters
+ * - a {@link SqlStatement} object
+ */
+export type Statement =
+  | string
+  | [sql: string, ...params: SqlParam[]]
+  | [sql: string, named: Record<string, SqlParam>]
+  | SqlStatement
 
 // =============================================================================
 // Execute Options
 // =============================================================================
 
+/** Options every call takes. */
+export type CallOptions = {
+  /** Request timeout in milliseconds (overrides the client's `timeoutMs`). */
+  timeoutMs?: number
+  /** Abort signal to cancel the request. */
+  signal?: AbortSignal
+}
+
+/** Options for a call that reads. */
+export type ReadOptions = {
+  /** Read consistency level (overrides client default). */
+  level?: ConsistencyLevel
+  /**
+   * Freshness options for stale reads, sent only at `none` consistency. `null` clears the
+   * client's default for this call.
+   */
+  freshness?: FreshnessOptions | null
+}
+
 /** Options for execute (write) operations. */
-export type ExecuteOptions = {
+export type ExecuteOptions = CallOptions & {
   /** Wrap all statements in a transaction. */
   transaction?: boolean
   /** Queue the write on the leader (returns immediately). */
   queue?: boolean
-  /** Wait for queued write to be applied before returning. */
+  /**
+   * With `queue`, block until the queue has flushed this write, without confirming that it
+   * succeeded: a failed statement still returns success. Requires `queue`. The server gives up
+   * shortly before the request timeout, which returns a `QueryError` with `outcomeUnknown` set.
+   */
   wait?: boolean
-  /** Request timeout in milliseconds (overrides client default). */
-  timeout?: number
-  /** Abort signal to cancel the request. */
-  signal?: AbortSignal
 }
 
 // =============================================================================
@@ -213,36 +257,22 @@ export type ExecuteOptions = {
 // =============================================================================
 
 /** Options for query (read) operations. */
-export type QueryOptions = {
-  /** Read consistency level (overrides client default). */
-  level?: ConsistencyLevel
-  /** Freshness options for stale reads (only applies with `none` consistency). */
-  freshness?: FreshnessOptions
-  /** Return results as associative objects (column name → value) instead of arrays. */
-  associative?: boolean
-  /** Request timeout in milliseconds (overrides client default). */
-  timeout?: number
-  /** Abort signal to cancel the request. */
-  signal?: AbortSignal
-}
+export type QueryOptions = CallOptions &
+  ReadOptions & {
+    /** Return results as associative objects (column name → value) instead of arrays. */
+    associative?: boolean
+  }
 
 // =============================================================================
 // Request Options
 // =============================================================================
 
 /** Options for unified request (mixed read/write) operations. */
-export type RequestOptions = {
-  /** Wrap all statements in a transaction. */
-  transaction?: boolean
-  /** Read consistency level (overrides client default). */
-  level?: ConsistencyLevel
-  /** Freshness options for stale reads (only applies with `none` consistency). */
-  freshness?: FreshnessOptions
-  /** Request timeout in milliseconds (overrides client default). */
-  timeout?: number
-  /** Abort signal to cancel the request. */
-  signal?: AbortSignal
-}
+export type RequestBatchOptions = CallOptions &
+  ReadOptions & {
+    /** Wrap all statements in a transaction. */
+    transaction?: boolean
+  }
 
 // =============================================================================
 // Request Results
@@ -328,18 +358,26 @@ export type PageResult<T> = {
 
 /** A node in the rqlite cluster as returned by the `/nodes` endpoint. */
 export type ClusterNode = {
-  /** Raft node ID. */
-  id: string
-  /** HTTP API address (e.g. `"http://localhost:4001"`). */
-  apiAddr: string
+  /** Raft node ID; absent when the server omits it. */
+  id?: string
+  /** HTTP API address (e.g. `"http://localhost:4001"`); absent for a node that can't be reached. */
+  apiAddr?: string
   /** Raft communication address (e.g. `"localhost:4002"`). */
   addr: string
+  /** Whether this node votes in Raft elections. A server that omits it lists voters only. */
+  voter: boolean
   /** Whether this node is the current leader. */
   leader: boolean
   /** Whether this node is reachable. */
   reachable: boolean
+  /** The node's rqlite version, when it reported one. */
+  version?: string
+  /** Why the node couldn't be reached. */
+  error?: string
   /** Round-trip time to this node in seconds, if available. */
   time?: number
+  /** Round-trip time as rqlite formats it (e.g. `"1.2ms"`), if available. */
+  timeS?: string
 }
 
 /** Readiness check result from the `/readyz` endpoint. */

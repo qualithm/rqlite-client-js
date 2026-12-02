@@ -29,7 +29,7 @@ async function main(): Promise<void> {
     followRedirects: true, // default
     clusterDiscovery: true, // default
     maxRetries: 5,
-    retryBaseDelay: 200
+    retryBaseDelayMs: 200
   })
 
   // Check if the node is ready
@@ -56,7 +56,9 @@ async function main(): Promise<void> {
     for (const node of nodes.value) {
       const role = node.leader ? "leader" : "follower"
       const status = node.reachable ? "reachable" : "unreachable"
-      console.log(`  ${node.id} (${role}, ${status}) — ${node.apiAddr}`)
+      console.log(
+        `  ${node.id ?? node.addr} (${role}, ${status}) — ${node.apiAddr ?? node.error ?? "no address"}`
+      )
     }
   } else {
     console.log(`  Failed to list nodes: ${nodes.error.message}`)
@@ -79,13 +81,14 @@ async function main(): Promise<void> {
     }
   }
 
-  // Disable cluster discovery when a load balancer handles node selection.
-  // The client will only ever talk to the single configured host.
+  // Disable cluster discovery when a load balancer handles node selection, and list no seeds
+  // in hosts: the client then only ever talks to the configured host. Seeds in hosts would
+  // still be tried on failover.
   console.log("\n--- Behind a load balancer (discovery disabled) ---")
   const lbClient = createRqliteClient({
     host: "my-rqlite-lb:4001",
     clusterDiscovery: false,
-    timeout: 5000
+    timeoutMs: 5000
   })
   const lbReady = await lbClient.ready()
   console.log(`  Load balancer ready: ${String(lbReady.ok ? lbReady.value.ready : false)}`)
@@ -96,8 +99,8 @@ async function main(): Promise<void> {
     host: "localhost:9999",
     hosts: ["localhost:9998", "localhost:9997"],
     maxRetries: 2,
-    retryBaseDelay: 100,
-    timeout: 1000
+    retryBaseDelayMs: 100,
+    timeoutMs: 1000
   })
   const fail = await unreachable.query("SELECT 1")
   if (!fail.ok && ConnectionError.isError(fail.error)) {

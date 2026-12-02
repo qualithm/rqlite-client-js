@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { RqliteClient } from "../../client"
 import { ConnectionError, QueryError } from "../../errors"
 import { isErr, isOk } from "../../result"
+import type { Statement } from "../../types"
 
 // =============================================================================
 // Helpers
@@ -175,7 +176,10 @@ describe("RqliteClient requestBatch", () => {
       })
       const client = createClient()
 
-      const statements = [["INSERT INTO foo VALUES(?, ?)", 1, "bar"], ["SELECT * FROM foo"]]
+      const statements: Statement[] = [
+        ["INSERT INTO foo VALUES(?, ?)", 1, "bar"],
+        ["SELECT * FROM foo"]
+      ]
       await client.requestBatch(statements)
 
       const body = JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string) as unknown[]
@@ -314,6 +318,7 @@ describe("RqliteClient requestBatch", () => {
       const client = createClient()
 
       await client.requestBatch([["SELECT 1"]], {
+        level: "none",
         freshness: { freshness: "1s" }
       })
 
@@ -330,6 +335,7 @@ describe("RqliteClient requestBatch", () => {
       const client = createClient()
 
       await client.requestBatch([["SELECT 1"]], {
+        level: "none",
         freshness: { freshness: "5s", freshnessStrict: true }
       })
 
@@ -398,13 +404,13 @@ describe("RqliteClient requestBatch", () => {
 
       await client.requestBatch([["INSERT INTO foo VALUES(1)"], ["SELECT * FROM foo"]], {
         transaction: true,
-        level: "strong",
+        level: "none",
         freshness: { freshness: "1s", freshnessStrict: true }
       })
 
       const url = fetchMock.mock.calls[0]?.[0] as string
       expect(url).toContain("transaction=")
-      expect(url).toContain("level=strong")
+      expect(url).toContain("level=none")
       expect(url).toContain("freshness=1s")
       expect(url).toContain("freshness_strict=")
     })
@@ -466,7 +472,7 @@ describe("RqliteClient requestBatch", () => {
       })
       const client = createClient()
 
-      const result = await client.requestBatch([42])
+      const result = await client.requestBatch([42] as unknown as Statement[])
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {

@@ -9,7 +9,9 @@ import fc from "fast-check"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { RqliteClient } from "../../client"
-import { isOk } from "../../result"
+import { QueryError } from "../../errors"
+import { isErr, isOk } from "../../result"
+import type { Statement } from "../../types"
 
 // =============================================================================
 // Helpers
@@ -62,6 +64,24 @@ describe("SQL parameterisation properties", () => {
 
           const body = getBody() as unknown[][]
           expect(body[0]).toEqual(["INSERT INTO t(v) VALUES(?)", value])
+        })
+      )
+    })
+
+    it("rejects ill-formed strings and passes well-formed ones through unchanged", async () => {
+      await fc.assert(
+        fc.asyncProperty(fc.string({ unit: "binary" }), async (value) => {
+          const { fetchMock, getBody } = captureFetchBody()
+          const client = new RqliteClient({ host: "localhost:4001" })
+
+          const result = await client.execute("INSERT INTO t(v) VALUES(?)", [value])
+
+          if (/\p{Cs}/u.test(value)) {
+            expect(isErr(result) && result.error).toBeInstanceOf(QueryError)
+            expect(fetchMock).not.toHaveBeenCalled()
+          } else {
+            expect((getBody() as unknown[][])[0]).toEqual(["INSERT INTO t(v) VALUES(?)", value])
+          }
         })
       )
     })
@@ -200,11 +220,9 @@ describe("SQL parameterisation properties", () => {
             const { getBody } = captureFetchBody()
             const client = new RqliteClient({ host: "localhost:4001" })
 
-            const statements = rows.map(([name, id]) => [
-              "INSERT INTO t(name, id) VALUES(?, ?)",
-              name,
-              id
-            ])
+            const statements = rows.map(
+              ([name, id]): Statement => ["INSERT INTO t(name, id) VALUES(?, ?)", name, id]
+            )
             await client.executeBatch(statements)
 
             const body = getBody() as unknown[][]

@@ -99,8 +99,22 @@ describe("createMockClient", () => {
   it("returns configurable nodes result", async () => {
     const mock = createMockClient()
     const nodes = [
-      { id: "n1", apiAddr: "http://host1:4001", addr: "host1:4002", leader: true, reachable: true },
-      { id: "n2", apiAddr: "http://host2:4001", addr: "host2:4002", leader: false, reachable: true }
+      {
+        id: "n1",
+        apiAddr: "http://host1:4001",
+        addr: "host1:4002",
+        voter: true,
+        leader: true,
+        reachable: true
+      },
+      {
+        id: "n2",
+        apiAddr: "http://host2:4001",
+        addr: "host2:4002",
+        voter: true,
+        leader: false,
+        reachable: true
+      }
     ]
     mock.setNodesResult(nodes)
 
@@ -179,5 +193,58 @@ describe("testFixtures", () => {
     expect(testFixtures.clusterNode.id).toBe("node-1")
     expect(testFixtures.clusterNode.leader).toBe(true)
     expect(testFixtures.clusterNode.reachable).toBe(true)
+  })
+})
+
+// qualithm/pm#4889: one test's mutation of a mock result must not reach another.
+describe("isolation", () => {
+  it("hands each call a copy, so mutating a result leaves the next mock's rows alone", async () => {
+    const first = await createMockClient().client.query("SELECT 1")
+    if (!first.ok) {
+      throw new Error("expected a result")
+    }
+    first.value.values.push([3, "Eve", "eve@example.com"])
+    first.value.values[0][1] = "Mallory"
+
+    const second = await createMockClient().client.query("SELECT 1")
+
+    expect(second.ok && second.value.values).toEqual([
+      [1, "Alice", "alice@example.com"],
+      [2, "Bob", "bob@example.com"]
+    ])
+    expect(testFixtures.queryResult.values).toHaveLength(2)
+  })
+
+  it("doesn't share a result passed to a setter between calls or with the caller", async () => {
+    const mock = createMockClient()
+    const rows = { columns: ["id"], types: ["integer"], values: [[1]] }
+    mock.setQueryResult(rows)
+    rows.values.push([2])
+
+    const first = await mock.client.query("SELECT id")
+    if (first.ok) {
+      first.value.values.push([3])
+    }
+    const second = await mock.client.query("SELECT id")
+
+    expect(second.ok && second.value.values).toEqual([[1]])
+  })
+
+  it("freezes testFixtures", () => {
+    expect(Object.isFrozen(testFixtures)).toBe(true)
+    expect(Object.isFrozen(testFixtures.queryResult.values[0])).toBe(true)
+    expect(() => {
+      ;(testFixtures.queryResult.values as unknown[][]).push([3])
+    }).toThrow(TypeError)
+  })
+
+  it("returns a stored error as is", async () => {
+    const mock = createMockClient()
+    const error = err(new ConnectionError("down"))
+    mock.setError(error)
+
+    const result = await mock.client.query("SELECT 1")
+
+    expect(result).toBe(error)
   })
 })

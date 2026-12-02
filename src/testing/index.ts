@@ -19,9 +19,9 @@
  * @packageDocumentation
  */
 
-import type { RqliteError } from "../errors.js"
+import type { RqliteClientError } from "../errors.js"
 import { ok, type Result } from "../result.js"
-import type { ClusterNode, ExecuteResult, QueryResult, ReadyResult, SqlValue } from "../types.js"
+import type { ClusterNode, ExecuteResult, QueryResult, ReadyResult, SqlParam } from "../types.js"
 
 // ============================================================================
 // Mock Client
@@ -36,7 +36,7 @@ export type MockClientCall = {
   /** The SQL statement, if applicable. */
   sql?: string
   /** The parameters passed, if applicable. */
-  params?: SqlValue[]
+  params?: SqlParam[]
 }
 
 /**
@@ -48,11 +48,16 @@ export type MockClientCall = {
 export type MockRqliteClient = {
   /** The mock client instance with the same method signatures as `RqliteClient`. */
   client: {
-    execute: (sql: string, params?: SqlValue[]) => Promise<Result<ExecuteResult, RqliteError>>
-    query: (sql: string, params?: SqlValue[]) => Promise<Result<QueryResult, RqliteError>>
-    status: () => Promise<Result<Record<string, unknown>, RqliteError>>
-    ready: () => Promise<Result<ReadyResult, RqliteError>>
-    nodes: () => Promise<Result<ClusterNode[], RqliteError>>
+    /** Record the call and return the execute result or error that was set. */
+    execute: (sql: string, params?: SqlParam[]) => Promise<Result<ExecuteResult, RqliteClientError>>
+    /** Record the call and return the query result or error that was set. */
+    query: (sql: string, params?: SqlParam[]) => Promise<Result<QueryResult, RqliteClientError>>
+    /** Record the call and return the status result or error that was set. */
+    status: () => Promise<Result<Record<string, unknown>, RqliteClientError>>
+    /** Record the call and return the ready result or error that was set. */
+    ready: () => Promise<Result<ReadyResult, RqliteClientError>>
+    /** Record the call and return the nodes result or error that was set. */
+    nodes: () => Promise<Result<ClusterNode[], RqliteClientError>>
   }
   /** Recorded calls to the mock client. */
   calls: MockClientCall[]
@@ -69,7 +74,7 @@ export type MockRqliteClient = {
   /** Set the result returned by `nodes()`. */
   setNodesResult: (result: ClusterNode[]) => void
   /** Set an error result to be returned by all methods. */
-  setError: (error: Result<never, RqliteError>) => void
+  setError: (error: Result<never, RqliteClientError>) => void
   /** Clear any error override so methods return their configured results. */
   clearError: () => void
 }
@@ -94,39 +99,39 @@ export type MockRqliteClient = {
 export function createMockClient(): MockRqliteClient {
   const calls: MockClientCall[] = []
 
-  let executeResult: Result<ExecuteResult, RqliteError> = ok(testFixtures.executeResult)
-  let queryResult: Result<QueryResult, RqliteError> = ok(testFixtures.queryResult)
-  let statusResult: Result<Record<string, unknown>, RqliteError> = ok({ store: {} })
-  let readyResult: Result<ReadyResult, RqliteError> = ok({ ready: true, isLeader: true })
-  let nodesResult: Result<ClusterNode[], RqliteError> = ok([testFixtures.clusterNode])
-  let errorOverride: Result<never, RqliteError> | undefined
+  let executeResult: Result<ExecuteResult, RqliteClientError> = ok(testFixtures.executeResult)
+  let queryResult: Result<QueryResult, RqliteClientError> = ok(testFixtures.queryResult)
+  let statusResult: Result<Record<string, unknown>, RqliteClientError> = ok({ store: {} })
+  let readyResult: Result<ReadyResult, RqliteClientError> = ok({ ready: true, isLeader: true })
+  let nodesResult: Result<ClusterNode[], RqliteClientError> = ok([testFixtures.clusterNode])
+  let errorOverride: Result<never, RqliteClientError> | undefined
 
   return {
     client: {
       // eslint-disable-next-line @typescript-eslint/require-await
-      async execute(sql: string, params?: SqlValue[]) {
+      async execute(sql: string, params?: SqlParam[]) {
         calls.push({ method: "execute", sql, params })
-        return errorOverride ?? executeResult
+        return errorOverride ?? fresh(executeResult)
       },
       // eslint-disable-next-line @typescript-eslint/require-await
-      async query(sql: string, params?: SqlValue[]) {
+      async query(sql: string, params?: SqlParam[]) {
         calls.push({ method: "query", sql, params })
-        return errorOverride ?? queryResult
+        return errorOverride ?? fresh(queryResult)
       },
       // eslint-disable-next-line @typescript-eslint/require-await
       async status() {
         calls.push({ method: "status" })
-        return errorOverride ?? statusResult
+        return errorOverride ?? fresh(statusResult)
       },
       // eslint-disable-next-line @typescript-eslint/require-await
       async ready() {
         calls.push({ method: "ready" })
-        return errorOverride ?? readyResult
+        return errorOverride ?? fresh(readyResult)
       },
       // eslint-disable-next-line @typescript-eslint/require-await
       async nodes() {
         calls.push({ method: "nodes" })
-        return errorOverride ?? nodesResult
+        return errorOverride ?? fresh(nodesResult)
       }
     },
     calls,
@@ -134,21 +139,21 @@ export function createMockClient(): MockRqliteClient {
       calls.length = 0
     },
     setExecuteResult(result: ExecuteResult) {
-      executeResult = ok(result)
+      executeResult = ok(structuredClone(result))
     },
     setQueryResult(result: QueryResult) {
-      queryResult = ok(result)
+      queryResult = ok(structuredClone(result))
     },
     setStatusResult(result: Record<string, unknown>) {
-      statusResult = ok(result)
+      statusResult = ok(structuredClone(result))
     },
     setReadyResult(result: ReadyResult) {
-      readyResult = ok(result)
+      readyResult = ok(structuredClone(result))
     },
     setNodesResult(result: ClusterNode[]) {
-      nodesResult = ok(result)
+      nodesResult = ok(structuredClone(result))
     },
-    setError(error: Result<never, RqliteError>) {
+    setError(error: Result<never, RqliteClientError>) {
       errorOverride = error
     },
     clearError() {
@@ -157,14 +162,42 @@ export function createMockClient(): MockRqliteClient {
   }
 }
 
+/** A fresh copy of a stored success, so a caller's mutation never reaches the next call. */
+function fresh<T>(result: Result<T, RqliteClientError>): Result<T, RqliteClientError> {
+  return result.ok ? ok(structuredClone(result.value)) : result
+}
+
+/** Freeze a value and everything it holds. */
+function deepFreeze<T>(value: T): T {
+  if (typeof value === "object" && value !== null && !Object.isFrozen(value)) {
+    Object.freeze(value)
+    for (const item of Object.values(value)) {
+      deepFreeze(item)
+    }
+  }
+  return value
+}
+
 // ============================================================================
 // Test Fixtures
 // ============================================================================
 
+/** The shape of {@link testFixtures}. */
+export type TestFixtures = {
+  /** A typical execute result for a single INSERT. */
+  readonly executeResult: ExecuteResult
+  /** A typical query result with columns and rows. */
+  readonly queryResult: QueryResult
+  /** An empty query result (no rows matched). */
+  readonly emptyQueryResult: QueryResult
+  /** A typical cluster node entry. */
+  readonly clusterNode: ClusterNode
+}
+
 /**
- * Common test fixtures for rqlite responses.
+ * Common test fixtures for rqlite responses. Frozen: copy one before changing it.
  */
-export const testFixtures = {
+export const testFixtures: TestFixtures = deepFreeze({
   /** A typical execute result for a single INSERT. */
   executeResult: {
     lastInsertId: 1,
@@ -196,7 +229,8 @@ export const testFixtures = {
     id: "node-1",
     apiAddr: "http://localhost:4001",
     addr: "localhost:4002",
+    voter: true,
     leader: true,
     reachable: true
   } satisfies ClusterNode
-}
+})

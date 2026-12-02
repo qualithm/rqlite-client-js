@@ -5,23 +5,29 @@
  */
 
 // Result
-export type { Err, Ok, Result } from "./result.js"
+export type { DuplicateColumns, Err, Ok, Result, ToRowsOptions } from "./result.js"
 export { err, isErr, isOk, ok, toRows, toRowsPaginated } from "./result.js"
 
 // Errors
+export type { ConnectionStopReason, RqliteClientError, RqliteErrorTag } from "./errors.js"
 export {
   AuthenticationError,
   ConfigError,
   ConnectionError,
+  DuplicateColumnError,
   QueryError,
   RqliteError
 } from "./errors.js"
+
+// Parameters
+export { real, SqlReal } from "./real.js"
 
 // Client
 export { createRqliteClient, RqliteClient } from "./client.js"
 
 // Types
 export type {
+  CallOptions,
   ClusterNode,
   ConsistencyLevel,
   ExecuteOptions,
@@ -32,15 +38,18 @@ export type {
   PaginationOptions,
   QueryOptions,
   QueryResult,
+  ReadOptions,
   ReadyResult,
-  RequestOptions,
+  RequestBatchOptions,
   RequestResult,
   RqliteAuth,
   RqliteAuthProvider,
   RqliteConfig,
   RqliteLogger,
+  SqlParam,
   SqlStatement,
   SqlValue,
+  Statement,
   TaggedExecuteResult,
   TaggedQueryResult
 } from "./types.js"

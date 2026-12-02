@@ -19,7 +19,8 @@ dependencies — uses native `fetch`.
 - **Cluster discovery** — automatic peer discovery via `/nodes`; rotates through all peers on
   failure
 - **Multi-host seeds** — supply additional seed nodes for bootstrapping via `hosts`
-- **Retry with backoff** — configurable exponential backoff
+- **Retry with backoff** — configurable exponential backoff; writes are resent only when they never
+  left (see [Retries and Idempotency](#retries-and-idempotency))
 - **Authentication** — HTTP basic auth, static or resolved on demand for rotating credentials
 - **TLS & mTLS** — HTTPS via native fetch; custom `fetch` injection for client certificates
 - **Cluster inspection** — node status, readiness, and cluster listing
@@ -68,6 +69,9 @@ The integration test suite runs against the rqlite image pinned in `docker-compo
 docker compose -f docker-compose.test.yaml up -d
 ```
 
+The package is ESM-only. CommonJS code on Node.js loads it with `require()` from Node.js 20.19 or
+22.12 onward, where `require(esm)` works without a flag; on older Node.js versions, use `import()`.
+
 Use `serverVersion()` at runtime to check the connected server:
 
 ```ts
@@ -90,18 +94,13 @@ const client = createRqliteClient({
     username: "admin",
     password: "secret"
   },
-  timeout: 10_000, // default request timeout (ms)
+  timeoutMs: 10_000, // default request timeout
   maxResponseBytes: 64 * 1024 * 1024, // largest response body read
   consistencyLevel: "weak", // default for queries
-  freshness: {
-    // for "none" consistency
-    freshness: "5s",
-    freshnessStrict: true
-  },
   followRedirects: true, // follow leader redirects
   maxRetries: 3, // retry attempts for transient failures
   maxRedirects: 5, // redirect attempts during leader election
-  retryBaseDelay: 100, // backoff base delay (ms)
+  retryBaseDelayMs: 100, // backoff base delay
   hosts: ["localhost:4003", "localhost:4005"], // additional seed nodes
   clusterDiscovery: true, // discover peers via /nodes after first success
   fetch: customFetch, // custom fetch for mTLS (see examples/mtls.ts)
@@ -110,6 +109,13 @@ const client = createRqliteClient({
   timings: false // report each statement's server time as `time`
 })
 ```
+
+`host` and each entry in `hosts` are `host:port` (`localhost:4001`, `10.0.0.5:4001`, `[::1]:4001`);
+the port is required. `host` may carry a scheme only if it matches `tls` (`https://…` with
+`tls: true`, `http://…` without), and the client strips it. The constructor checks the config and
+throws a `ConfigError` naming the field for a malformed host, a `timeoutMs` or `maxResponseBytes`
+that isn't a positive number, or a `maxRetries`, `maxRedirects` or `retryBaseDelayMs` that isn't a
+whole number of 0 or more.
 
 Seeds in `hosts` are tried on failover whether or not `clusterDiscovery` is on. With `tls: true`,
 every peer must be `https`: a seed written as `http://…` throws a `ConfigError` when the client is
@@ -144,7 +150,8 @@ const client = createRqliteClient({
 })
 ```
 
-See [`examples/mtls.ts`](examples/mtls.ts) for Bun and Deno examples.
+See [`examples/mtls.ts`](examples/mtls.ts) for Bun and
+[`examples/deno/mtls.ts`](examples/deno/mtls.ts) for Deno.
 
 #### Rotating Credentials
 
@@ -180,16 +187,18 @@ if (insert.ok) {
   console.log(insert.value.rowsAffected) // 1
 }
 
-// Batch execute
+// Batch execute: each statement is a string, [sql, ...params], [sql, { name: value }]
+// or { sql, params }
 const batch = await client.executeBatch([
   ["INSERT INTO foo(name) VALUES(?)", "one"],
-  ["INSERT INTO foo(name) VALUES(?)", "two"]
+  ["INSERT INTO foo(name) VALUES(:name)", { name: "two" }],
+  { sql: "INSERT INTO foo(name) VALUES(?)", params: ["three"] }
 ])
 
 // Queue mode — returns immediately, write applied asynchronously
 await client.execute("INSERT INTO foo(name) VALUES(?)", ["queued"], { queue: true })
 
-// Wait mode — wait for queued write to be applied
+// Wait mode — block until the queue flushes this write; success doesn't mean the write succeeded
 await client.execute("INSERT INTO foo(name) VALUES(?)", ["waited"], { queue: true, wait: true })
 ```
 
@@ -208,6 +217,23 @@ await client.execute("INSERT INTO event(id) VALUES(?)", [1653314298877648934n])
 const result = await client.query("SELECT id FROM event")
 // result.value.values → [[1653314298877648934n]]
 ```
+
+#### Whole-Number Reals
+
+JSON has one number type, so a whole `number` binds as INTEGER, even one computed as a float:
+`SELECT ? / 2` with `3` returns `1`. Wrap it with `real()` to bind it as REAL.
+
+```ts
+import { real } from "@qualithm/rqlite-client"
+
+await client.query("SELECT ? / 2", [real(3)]) // 1.5
+```
+
+#### Strings
+
+A string parameter must be well-formed UTF-16. One holding a lone surrogate, such as half of an
+emoji cut by `slice()`, returns a `QueryError` before any request is sent, since the server would
+store it as U+FFFD. Check a string with `isWellFormed()` or repair it with `toWellFormed()`.
 
 #### Dates
 
@@ -240,7 +266,7 @@ const row = await client.query("SELECT * FROM foo WHERE id = ?", [1])
 // With consistency level
 const strong = await client.query("SELECT * FROM foo", undefined, { level: "strong" })
 
-// Freshness for stale reads
+// Freshness bounds a stale read; it applies only at "none", and the leader ignores it
 const fresh = await client.query("SELECT * FROM foo", undefined, {
   level: "none",
   freshness: { freshness: "1s", freshnessStrict: true }
@@ -263,19 +289,31 @@ import { toRows } from "@qualithm/rqlite-client"
 
 const result = await client.query("SELECT id, name FROM foo")
 if (result.ok) {
-  const rows = toRows(result.value) // [{ id: 1, name: "bar" }, ...]
+  const rows = toRows<{ id: number; name: string }>(result.value) // [{ id: 1, name: "bar" }, ...]
 }
 ```
 
+Alias join columns that share a name (`SELECT a.id AS a_id, b.id AS b_id …`). SQLite reports bare
+names, so an unaliased `SELECT *` over a join repeats them, and `toRows()` throws a
+`DuplicateColumnError` naming them rather than silently keep only the last value. Pass
+`{ onDuplicate: "suffix" }` to name the later ones `id_2`, `id_3`, … instead, or
+`{ onDuplicate: "last" }` for the old behaviour.
+
 #### Paginated Queries
 
-Use `queryPaginated()` to iterate over large result sets in bounded-memory pages. It automatically
-appends `LIMIT`/`OFFSET` to your SQL and yields pages via an async generator:
+Use `queryPaginated()` to iterate over large result sets in bounded-memory pages. It appends
+` LIMIT ? OFFSET ?` to your SQL and yields pages via an async generator, so:
+
+- order by a unique key: without `ORDER BY`, SQLite guarantees no row order, and rows can be skipped
+  or repeated between pages
+- don't end the SQL with its own `LIMIT` or a `;`
+- for very large tables, prefer keyset pagination (`WHERE id > ? ORDER BY id LIMIT ?`), which
+  doesn't rescan the skipped rows
 
 ```ts
 import { toRowsPaginated } from "@qualithm/rqlite-client"
 
-for await (const page of client.queryPaginated("SELECT * FROM large_table", [], {
+for await (const page of client.queryPaginated("SELECT * FROM large_table ORDER BY id", [], {
   pageSize: 100
 })) {
   console.log(page.rows.values.length, page.hasMore, page.offset)
@@ -289,7 +327,7 @@ for await (const page of client.queryPaginated("SELECT * FROM large_table", [], 
 You can also start from a custom offset:
 
 ```ts
-for await (const page of client.queryPaginated("SELECT * FROM large_table", [], {
+for await (const page of client.queryPaginated("SELECT * FROM large_table ORDER BY id", [], {
   pageSize: 50,
   offset: 200
 })) {
@@ -339,10 +377,11 @@ if (ready.ok && ready.value.ready) {
 await client.ready({ noleader: true })
 
 // List cluster nodes
+// Voters only; pass { nonvoters: true } for read-only nodes too
 const nodes = await client.nodes()
 if (nodes.ok) {
   for (const node of nodes.value) {
-    console.log(node.id, node.leader ? "(leader)" : "", node.apiAddr)
+    console.log(node.id, node.leader ? "(leader)" : "", node.apiAddr ?? node.error)
   }
 }
 
@@ -350,9 +389,27 @@ if (nodes.ok) {
 const status = await client.status()
 ```
 
+### Retries and Idempotency
+
+On a transient failure (a refused or reset connection, a timeout, a leader election) the client
+retries with jittered exponential backoff, up to `maxRetries`, moving to the next known peer each
+time:
+
+- **Reads** (`query`, `queryBatch`, `status` and the like) are resent on any transient failure.
+- **Writes** (`execute`, `executeBatch`, `requestBatch`) are resent only when the request provably
+  never reached a server, such as a refused connection or an unresolvable host.
+
+A write that fails with a `ConnectionError` after it may have reached the server (a timeout, a
+dropped connection) has an unknown outcome: it may have been applied. So is a `QueryError` with
+`outcomeUnknown` set. Don't blindly retry either: make the write idempotent (`INSERT OR IGNORE`, an
+upsert keyed on a unique value), or read back to check before resending.
+
 ### Error Handling
 
-All operations return `Result<T, RqliteError>` — no exceptions are thrown in normal operation.
+All operations return `Result<T, RqliteClientError>` — no exceptions are thrown in normal operation.
+`RqliteClientError` is `ConnectionError | AuthenticationError | QueryError`; narrow it with
+`switch (error.tag)` or the static `isError()` guards, which match by tag as well as by class, so
+they keep working when two copies of the package are installed.
 
 ```ts
 import { AuthenticationError, ConnectionError, QueryError } from "@qualithm/rqlite-client"
@@ -367,11 +424,33 @@ if (!result.ok) {
     console.log("network issue:", error.message, error.url)
   } else if (QueryError.isError(error)) {
     // outcomeUnknown: rqlite failed a whole write request, which may still have been applied
-    console.log("SQL error:", error.message, error.outcomeUnknown)
+    // statementIndex: the failing statement in a batch, when rqlite reported it per statement
+    console.log("SQL error:", error.message, error.outcomeUnknown, error.statementIndex)
   } else if (AuthenticationError.isError(error)) {
     console.log("auth failed:", error.message)
   }
 }
+```
+
+### Testing with the Mock Client
+
+`@qualithm/rqlite-client/testing` provides a mock client that records calls and returns results you
+set, plus frozen `testFixtures`. Each call returns a fresh copy, so one test's mutation never
+reaches another.
+
+```ts
+import { ConnectionError, err } from "@qualithm/rqlite-client"
+import { createMockClient, testFixtures } from "@qualithm/rqlite-client/testing"
+
+const mock = createMockClient()
+mock.setQueryResult(testFixtures.queryResult)
+
+const result = await mock.client.query("SELECT * FROM users WHERE id = ?", [1])
+// result.ok → true; mock.calls → [{ method: "query", sql: "SELECT …", params: [1] }]
+
+mock.setError(err(new ConnectionError("down")))
+const failed = await mock.client.execute("INSERT INTO users(name) VALUES(?)", ["Bob"])
+// failed.ok → false
 ```
 
 ## API Reference

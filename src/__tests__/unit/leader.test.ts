@@ -181,7 +181,7 @@ describe("RqliteClient leader handling", () => {
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
         expect(ConnectionError.isError(result.error)).toBe(true)
-        expect(result.error.message).toBe("leader redirect")
+        expect(result.error.message).toMatch(/^too many redirects: 3, last to /)
       }
       // 1 initial + 2 redirects = 3 total
       expect(fetchMock).toHaveBeenCalledTimes(3)
@@ -305,7 +305,7 @@ describe("RqliteClient leader handling", () => {
         })
       })
       vi.stubGlobal("fetch", fetchMock)
-      const client = createClient({ timeout: 100 })
+      const client = createClient({ timeoutMs: 100 })
 
       const resultPromise = client.query("SELECT 1 AS n")
       // First: timeout fires at 100ms, then retry backoff ~100ms, then immediate success
@@ -325,7 +325,7 @@ describe("RqliteClient leader handling", () => {
         })
       })
       vi.stubGlobal("fetch", fetchMock)
-      const client = createClient({ timeout: 100 })
+      const client = createClient({ timeoutMs: 100 })
 
       const resultPromise = client.execute("INSERT INTO foo VALUES(1)")
       await vi.advanceTimersByTimeAsync(1000)
@@ -360,9 +360,11 @@ describe("RqliteClient leader handling", () => {
         })
       })
       vi.stubGlobal("fetch", fetchMock)
-      const client = createClient({ timeout: 60_000 })
+      const client = createClient({ timeoutMs: 60_000 })
 
-      const resultPromise = client.execute("INSERT INTO foo VALUES(1)", undefined, { timeout: 50 })
+      const resultPromise = client.execute("INSERT INTO foo VALUES(1)", undefined, {
+        timeoutMs: 50
+      })
       await vi.advanceTimersByTimeAsync(100)
       const result = await resultPromise
 
@@ -404,7 +406,7 @@ describe("RqliteClient leader handling", () => {
       vi.stubGlobal("fetch", fetchMock)
       // Mock random to return 0.5 → jitter multiplier = 0.5 + 0.5*0.5 = 0.75
       vi.spyOn(Math, "random").mockReturnValue(0.5)
-      const client = createClient({ retryBaseDelay: 100, maxRetries: 3 })
+      const client = createClient({ retryBaseDelayMs: 100, maxRetries: 3 })
 
       const resultPromise = client.execute("INSERT INTO foo VALUES(1)")
 
@@ -426,7 +428,7 @@ describe("RqliteClient leader handling", () => {
       expect(isOk(result)).toBe(true)
     })
 
-    it("uses custom retryBaseDelay", async () => {
+    it("uses custom retryBaseDelayMs", async () => {
       const fetchMock = vi
         .fn()
         .mockRejectedValueOnce(refused())
@@ -440,7 +442,7 @@ describe("RqliteClient leader handling", () => {
       vi.stubGlobal("fetch", fetchMock)
       // Mock random to return 1.0 → jitter multiplier = 0.5 + 0.5*1.0 = 1.0 (no jitter)
       vi.spyOn(Math, "random").mockReturnValue(1.0)
-      const client = createClient({ retryBaseDelay: 50 })
+      const client = createClient({ retryBaseDelayMs: 50 })
 
       const resultPromise = client.execute("INSERT INTO foo VALUES(1)")
 

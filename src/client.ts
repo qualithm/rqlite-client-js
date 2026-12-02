@@ -7,9 +7,9 @@ import {
   ConfigError,
   ConnectionError,
   QueryError,
-  type RqliteError
+  type RqliteClientError
 } from "./errors.js"
-import { parseLosslessJson, stringifyJson } from "./json.js"
+import { IllFormedStringError, parseLosslessJson, stringifyJson } from "./json.js"
 import { err, ok, type Result } from "./result.js"
 import type {
   ClusterNode,
@@ -20,14 +20,18 @@ import type {
   PaginationOptions,
   QueryOptions,
   QueryResult,
+  ReadOptions,
   ReadyResult,
-  RequestOptions as RequestOpts,
+  RequestBatchOptions,
   RequestResult,
   RqliteAuth,
   RqliteAuthProvider,
   RqliteConfig,
   RqliteLogger,
-  SqlValue
+  SqlParam,
+  SqlStatement,
+  SqlValue,
+  Statement
 } from "./types.js"
 
 // =============================================================================
@@ -37,13 +41,13 @@ import type {
 /** HTTP methods used by the rqlite API. */
 type HttpMethod = "GET" | "POST"
 
-/** Options for a single HTTP request to rqlite. */
-type RequestOptions = {
+/** One HTTP request to rqlite. */
+type HttpCall = {
   method: HttpMethod
   path: string
   body?: unknown
   params?: Record<string, string>
-  timeout?: number
+  timeoutMs?: number
   signal?: AbortSignal
   /**
    * Whether a request that may have reached the server is safe to send again.
@@ -89,7 +93,7 @@ export class RqliteClient {
   private readonly followRedirects: boolean
   private readonly maxRetries: number
   private readonly maxRedirects: number
-  private readonly retryBaseDelay: number
+  private readonly retryBaseDelayMs: number
   private readonly fetchFn: FetchFunction
   private readonly clientController: AbortController
   private readonly clusterDiscovery: boolean
@@ -105,18 +109,19 @@ export class RqliteClient {
   private refreshInFlight: Promise<string> | undefined
 
   constructor(config: RqliteConfig) {
+    validateConfig(config)
     const scheme = config.tls === true ? "https" : "http"
-    this.baseUrl = `${scheme}://${config.host}`
+    this.baseUrl = `${scheme}://${primaryHost(config.host, scheme)}`
     this.allowedSchemes = config.tls === true ? new Set(["https:"]) : new Set(["http:", "https:"])
     this.staticAuthHeader = config.auth ? encodeBasicAuth(config.auth) : undefined
     this.authProvider = config.authProvider
-    this.defaultTimeout = config.timeout ?? 10_000
+    this.defaultTimeout = config.timeoutMs ?? 10_000
     this.maxResponseBytes = config.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES
     this.config = config
     this.followRedirects = config.followRedirects ?? true
     this.maxRetries = config.maxRetries ?? DEFAULT_MAX_RETRIES
     this.maxRedirects = config.maxRedirects ?? DEFAULT_MAX_REDIRECTS
-    this.retryBaseDelay = config.retryBaseDelay ?? DEFAULT_RETRY_BASE_DELAY
+    this.retryBaseDelayMs = config.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY
     this.fetchFn = config.fetch ?? globalThis.fetch
     this.clientController = new AbortController()
     this.clusterDiscovery = config.clusterDiscovery ?? true
@@ -133,8 +138,8 @@ export class RqliteClient {
   /**
    * Destroy the client, aborting all in-flight and future requests.
    *
-   * After calling `destroy()`, all pending requests will reject and any
-   * new requests will fail immediately.
+   * Pending requests stop at once, without retrying, and return a `ConnectionError` "client is
+   * destroyed"; new requests fail the same way immediately.
    */
   destroy(): void {
     this._destroyed = true
@@ -152,7 +157,7 @@ export class RqliteClient {
     path: string,
     params?: Record<string, string>,
     signal?: AbortSignal
-  ): Promise<Result<T, RqliteError>> {
+  ): Promise<Result<T, RqliteClientError>> {
     if (!isNodePath(path)) {
       return err(new ConnectionError("path is not relative to the node"))
     }
@@ -171,7 +176,7 @@ export class RqliteClient {
     body: unknown,
     params?: Record<string, string>,
     signal?: AbortSignal
-  ): Promise<Result<T, RqliteError>> {
+  ): Promise<Result<T, RqliteClientError>> {
     if (!isNodePath(path)) {
       return err(new ConnectionError("path is not relative to the node"))
     }
@@ -192,10 +197,10 @@ export class RqliteClient {
    */
   async execute(
     sql: string,
-    params?: SqlValue[],
+    params?: SqlParam[],
     options?: ExecuteOptions
-  ): Promise<Result<ExecuteResult, RqliteError>> {
-    const statement = params !== undefined ? [sql, ...params] : [sql]
+  ): Promise<Result<ExecuteResult, RqliteClientError>> {
+    const statement: Statement = params !== undefined ? [sql, ...params] : [sql]
     const result = await this.executeBatch([statement], options)
     if (!result.ok) {
       return result
@@ -218,20 +223,33 @@ export class RqliteClient {
    * ```
    */
   async executeBatch(
-    statements: unknown[],
+    statements: Statement[],
     options?: ExecuteOptions
-  ): Promise<Result<ExecuteResult[], RqliteError>> {
-    const params = withTimings(buildExecuteParams(options), this.config)
+  ): Promise<Result<ExecuteResult[], RqliteClientError>> {
+    const waiting = options?.wait === true
+    if (waiting && options.queue !== true) {
+      return err(new QueryError("wait requires queue"))
+    }
+    const requestTimeout = options?.timeoutMs ?? this.defaultTimeout
+    const params = withTimings(buildExecuteParams(options, requestTimeout), this.config)
     const result = await this.request<RqliteExecuteResponse>({
       method: "POST",
       path: "/db/execute",
-      body: statements,
+      body: statements.map(toWire),
       params,
       signal: options?.signal,
-      timeout: options?.timeout,
+      timeoutMs: options?.timeoutMs,
       idempotent: false
     })
     if (!result.ok) {
+      if (waiting && ConnectionError.isError(result.error) && result.error.status === 408) {
+        return err(
+          new QueryError("queued write did not flush before the timeout", {
+            outcomeUnknown: true,
+            cause: result.error
+          })
+        )
+      }
       return result
     }
     return parseExecuteResponse(
@@ -257,10 +275,10 @@ export class RqliteClient {
    */
   async query(
     sql: string,
-    params?: SqlValue[],
+    params?: SqlParam[],
     options?: QueryOptions
-  ): Promise<Result<QueryResult, RqliteError>> {
-    const statement = params !== undefined ? [sql, ...params] : [sql]
+  ): Promise<Result<QueryResult, RqliteClientError>> {
+    const statement: Statement = params !== undefined ? [sql, ...params] : [sql]
     const result = await this.queryBatch([statement], options)
     if (!result.ok) {
       return result
@@ -283,17 +301,17 @@ export class RqliteClient {
    * ```
    */
   async queryBatch(
-    statements: unknown[],
+    statements: Statement[],
     options?: QueryOptions
-  ): Promise<Result<QueryResult[], RqliteError>> {
+  ): Promise<Result<QueryResult[], RqliteClientError>> {
     const queryParams = withTimings(buildQueryParams(options, this.config), this.config)
     const result = await this.request<RqliteQueryResponse>({
       method: "POST",
       path: "/db/query",
-      body: statements,
+      body: statements.map(toWire),
       params: queryParams,
       signal: options?.signal,
-      timeout: options?.timeout
+      timeoutMs: options?.timeoutMs
     })
     if (!result.ok) {
       return result
@@ -321,7 +339,7 @@ export class RqliteClient {
    */
   async *queryPaginated(
     sql: string,
-    params?: SqlValue[],
+    params?: SqlParam[],
     options?: PaginationOptions & QueryOptions
   ): AsyncGenerator<PageResult<QueryResult>, void, undefined> {
     const pageSize = options?.pageSize ?? 100
@@ -331,7 +349,7 @@ export class RqliteClient {
 
     while (hasMore) {
       const paginatedSql = `${sql} LIMIT ? OFFSET ?`
-      const paginatedParams: SqlValue[] = [...(params ?? []), pageSize + 1, offset]
+      const paginatedParams: SqlParam[] = [...(params ?? []), pageSize + 1, offset]
 
       const queryOptions: QueryOptions = {}
       if (options?.level !== undefined) {
@@ -343,8 +361,8 @@ export class RqliteClient {
       if (options?.associative !== undefined) {
         queryOptions.associative = options.associative
       }
-      if (options?.timeout !== undefined) {
-        queryOptions.timeout = options.timeout
+      if (options?.timeoutMs !== undefined) {
+        queryOptions.timeoutMs = options.timeoutMs
       }
       if (options?.signal !== undefined) {
         queryOptions.signal = options.signal
@@ -404,17 +422,17 @@ export class RqliteClient {
    * ```
    */
   async requestBatch(
-    statements: unknown[],
-    options?: RequestOpts
-  ): Promise<Result<RequestResult[], RqliteError>> {
+    statements: Statement[],
+    options?: RequestBatchOptions
+  ): Promise<Result<RequestResult[], RqliteClientError>> {
     const params = withTimings(buildRequestParams(options, this.config), this.config)
     const result = await this.request<RqliteRequestResponse>({
       method: "POST",
       path: "/db/request",
-      body: statements,
+      body: statements.map(toWire),
       params,
       signal: options?.signal,
-      timeout: options?.timeout,
+      timeoutMs: options?.timeoutMs,
       // A unified request may carry writes.
       idempotent: false
     })
@@ -436,7 +454,7 @@ export class RqliteClient {
    * if (result.ok) console.log(result.value)
    * ```
    */
-  async status(): Promise<Result<Record<string, unknown>, RqliteError>> {
+  async status(): Promise<Result<Record<string, unknown>, RqliteClientError>> {
     return this.get<Record<string, unknown>>("/status")
   }
 
@@ -452,7 +470,7 @@ export class RqliteClient {
    * if (result.ok) console.log(result.value) // "v9.4.5"
    * ```
    */
-  async serverVersion(): Promise<Result<string | undefined, RqliteError>> {
+  async serverVersion(): Promise<Result<string | undefined, RqliteClientError>> {
     const result = await this.status()
     if (!result.ok) {
       return result
@@ -483,7 +501,7 @@ export class RqliteClient {
   async ready(options?: {
     noleader?: boolean
     signal?: AbortSignal
-  }): Promise<Result<ReadyResult, RqliteError>> {
+  }): Promise<Result<ReadyResult, RqliteClientError>> {
     const params: Record<string, string> = {}
     if (options?.noleader === true) {
       params.noleader = ""
@@ -492,10 +510,10 @@ export class RqliteClient {
   }
 
   /**
-   * List all nodes in the rqlite cluster.
+   * List the cluster's voting nodes, or every node with `nonvoters: true`.
    *
-   * Calls the `/nodes` endpoint and returns typed node information including
-   * leader status and reachability.
+   * Calls the `/nodes` endpoint and returns each node's leader status, reachability and, for a
+   * node that can't be reached, the error. Such a node may have no `apiAddr`.
    *
    * @example
    * ```ts
@@ -510,7 +528,7 @@ export class RqliteClient {
   async nodes(options?: {
     nonvoters?: boolean
     signal?: AbortSignal
-  }): Promise<Result<ClusterNode[], RqliteError>> {
+  }): Promise<Result<ClusterNode[], RqliteClientError>> {
     const params: Record<string, string> = {}
     if (options?.nonvoters === true) {
       params.nonvoters = ""
@@ -528,65 +546,103 @@ export class RqliteClient {
    * Failures are silently ignored — discovery is best-effort.
    */
   private refreshPeers(baseUrl: string): void {
+    // Discovery is best effort: any failure keeps the current peer list.
+    this.discoverPeers(baseUrl).catch(() => undefined)
+  }
+
+  /**
+   * Read `/nodes` from `baseUrl` and adopt its reachable API addresses as peers. Credentials come
+   * through the auth provider, like any request, and a 401 re-authenticates once.
+   * @param baseUrl the node that just answered a request
+   */
+  private async discoverPeers(baseUrl: string): Promise<void> {
     const url = buildUrl(baseUrl, "/nodes")
-    const headers: Record<string, string> = {}
-    const auth = this.cachedAuthHeader ?? this.staticAuthHeader
-    if (auth !== undefined) {
-      headers.Authorization = auth
-    }
+    const provider = this.authProvider
+    let auth = provider === undefined ? this.staticAuthHeader : await this.authorization(provider)
 
     const controller = new AbortController()
     const timeoutId = setTimeout(() => {
       controller.abort()
     }, this.defaultTimeout)
-
     const cleanup = linkSignals(controller, this.clientController.signal)
 
-    this.fetchFn(url, {
-      method: "GET",
-      headers,
-      signal: controller.signal,
-      redirect: "manual"
-    })
-      .then(async (response) => {
+    try {
+      let reauthed = false
+      for (;;) {
+        const response = await this.fetchFn(url, {
+          method: "GET",
+          headers: this.requestHeaders(auth, false),
+          signal: controller.signal,
+          redirect: "manual"
+        })
+        const refreshed = await this.maybeReauth(response.status, reauthed)
+        if (refreshed !== undefined) {
+          await discard(response)
+          reauthed = true
+          auth = refreshed
+          continue
+        }
         if (!response.ok) {
+          await discard(response)
           return
         }
-        const scheme = this.config.tls === true ? "https" : "http"
-        try {
-          const read = await readJson(response, this.maxResponseBytes, this.parse)
-          if (!read.ok) {
-            return
-          }
-          const nodes = parseNodesResponse(read.value)
-          if (nodes === undefined) {
-            return
-          }
-          const candidates = nodes
-            .filter((n) => n.reachable && n.apiAddr.length > 0)
-            .map((n) => normaliseBaseUrl(n.apiAddr, scheme))
-          const discovered = candidates.filter((u) => hasAllowedScheme(u, this.allowedSchemes))
-          const skipped = candidates.filter((u) => !discovered.includes(u))
-          if (skipped.length > 0) {
-            this.logger.warn("peer_skipped_insecure_scheme", { peers: skipped })
-          }
-          if (discovered.length > 0) {
-            // Always keep the primary host first so it's preferred.
-            const primary = this.baseUrl
-            const rest = discovered.filter((u) => u !== primary)
-            this.peers = [primary, ...rest]
-          }
-        } catch {
-          // Ignore parse errors — stale peer list is fine.
+        const read = await readJson(response, this.maxResponseBytes, this.parse)
+        if (read.ok) {
+          this.adoptPeers(read.value)
         }
+        return
+      }
+    } finally {
+      clearTimeout(timeoutId)
+      cleanup()
+    }
+  }
+
+  /**
+   * Replace the peer list with the reachable nodes in a `/nodes` body, keeping the primary first.
+   * @param body the parsed `/nodes` body; a malformed one leaves the peers as they are
+   */
+  private adoptPeers(body: unknown): void {
+    const nodes = parseNodesResponse(body)
+    if (nodes === undefined) {
+      return
+    }
+    const scheme = this.config.tls === true ? "https" : "http"
+    const candidates = nodes
+      .flatMap((n) =>
+        n.reachable && n.apiAddr !== undefined && n.apiAddr.length > 0 ? [n.apiAddr] : []
+      )
+      .map((apiAddr) => normaliseBaseUrl(apiAddr, scheme))
+    const discovered = candidates.filter((u) => hasAllowedScheme(u, this.allowedSchemes))
+    const skipped = candidates.filter((u) => !discovered.includes(u))
+    if (skipped.length > 0) {
+      this.logger.warn("peer_skipped_insecure_scheme", { peers: skipped })
+    }
+    if (discovered.length > 0) {
+      const primary = this.baseUrl
+      const rest = discovered.filter((u) => u !== primary)
+      this.peers = [primary, ...rest]
+    }
+  }
+
+  /**
+   * The error for a request the client or its caller stopped, or undefined when neither did.
+   * @param url the URL of the attempt
+   * @param signal the caller's signal
+   * @returns a ConnectionError with reason `destroyed` or `aborted`
+   */
+  private stopped(url: string, signal: AbortSignal | undefined): ConnectionError | undefined {
+    if (this._destroyed || this.clientController.signal.aborted) {
+      return new ConnectionError("client is destroyed", { url, reason: "destroyed" })
+    }
+    if (signal?.aborted === true) {
+      return new ConnectionError("request aborted", {
+        url,
+        reason: "aborted",
+        cause: signal.reason
       })
-      .catch(() => {
-        // Network error during discovery — silently ignore.
-      })
-      .finally(() => {
-        clearTimeout(timeoutId)
-        cleanup()
-      })
+    }
+    return undefined
   }
 
   /** Resolve the `Authorization` header, reusing the cached provider result when present. */
@@ -659,12 +715,12 @@ export class RqliteClient {
   }
 
   /** Execute an HTTP request against rqlite with redirect following, peer rotation, and retry. */
-  private async request<T>(options: RequestOptions): Promise<Result<T, ClientError>> {
+  private async request<T>(options: HttpCall): Promise<Result<T, ClientError>> {
     if (this._destroyed) {
-      return err(new ConnectionError("client is destroyed"))
+      return err(new ConnectionError("client is destroyed", { reason: "destroyed" }))
     }
 
-    const timeout = options.timeout ?? this.defaultTimeout
+    const timeout = options.timeoutMs ?? this.defaultTimeout
 
     // Static credentials resolve without awaiting, so their request path is unchanged.
     const provider = this.authProvider
@@ -697,7 +753,10 @@ export class RqliteClient {
       const headers = this.requestHeaders(auth, options.body !== undefined)
 
       if (attemptCount > 0 && redirectUrl === undefined && lastError !== undefined) {
-        await sleep(jitteredDelay(this.retryBaseDelay, attemptCount - 1))
+        const delay = jitteredDelay(this.retryBaseDelayMs, attemptCount - 1)
+        if (!(await sleep(delay, this.clientController.signal, options.signal))) {
+          return err(this.stopped(url, options.signal) ?? lastError)
+        }
       }
 
       const controller = new AbortController()
@@ -719,6 +778,7 @@ export class RqliteClient {
         // Handle leader redirects (301/307)
         const redirectResult = this.maybeRedirect(response)
         if (redirectResult !== undefined) {
+          await discard(response)
           if (!redirectResult.ok) {
             return redirectResult
           }
@@ -731,6 +791,7 @@ export class RqliteClient {
         // A rotated credential is adopted here: re-resolve once and replay the request.
         const refreshed = await this.maybeReauth(response.status, reauthed)
         if (refreshed !== undefined) {
+          await discard(response)
           reauthed = true
           auth = refreshed
           continue
@@ -749,6 +810,10 @@ export class RqliteClient {
 
         return result
       } catch (error) {
+        const stopped = this.stopped(url, options.signal)
+        if (stopped !== undefined) {
+          return err(stopped)
+        }
         lastError = mapFetchError(error, url)
         // A write that may have reached the server is never sent again: a
         // timed-out write can already be applied, and a second send applies
@@ -766,6 +831,13 @@ export class RqliteClient {
       }
     }
 
+    if (redirects > this.maxRedirects && redirectUrl !== undefined) {
+      return err(
+        new ConnectionError(`too many redirects: ${String(redirects)}, last to ${redirectUrl}`, {
+          url: redirectUrl
+        })
+      )
+    }
     return err(lastError ?? new ConnectionError("max retries exceeded"))
   }
 
@@ -781,7 +853,7 @@ export class RqliteClient {
     signal?: AbortSignal
   ): Promise<Result<ReadyResult, ClientError>> {
     if (this._destroyed) {
-      return err(new ConnectionError("client is destroyed"))
+      return err(new ConnectionError("client is destroyed", { reason: "destroyed" }))
     }
 
     const timeout = this.defaultTimeout
@@ -807,7 +879,10 @@ export class RqliteClient {
       const headers = this.requestHeaders(auth, false)
 
       if (attemptCount > 0 && redirectUrl === undefined && lastError !== undefined) {
-        await sleep(jitteredDelay(this.retryBaseDelay, attemptCount - 1))
+        const delay = jitteredDelay(this.retryBaseDelayMs, attemptCount - 1)
+        if (!(await sleep(delay, this.clientController.signal, signal))) {
+          return err(this.stopped(url, signal) ?? lastError)
+        }
       }
 
       const controller = new AbortController()
@@ -828,6 +903,7 @@ export class RqliteClient {
         // Handle leader redirects
         const redirectResult = this.maybeRedirect(response)
         if (redirectResult !== undefined) {
+          await discard(response)
           if (!redirectResult.ok) {
             return redirectResult
           }
@@ -837,6 +913,9 @@ export class RqliteClient {
           continue
         }
 
+        if (response.status === 401 || response.status === 403) {
+          await discard(response)
+        }
         if (response.status === 401) {
           const refreshed = await this.maybeReauth(response.status, reauthed)
           if (refreshed !== undefined) {
@@ -861,6 +940,10 @@ export class RqliteClient {
 
         return ok({ ready, isLeader })
       } catch (error) {
+        const stopped = this.stopped(url, signal)
+        if (stopped !== undefined) {
+          return err(stopped)
+        }
         lastError = mapFetchError(error, url)
         redirectUrl = undefined
         peerIndex = (peerIndex + 1) % peers.length
@@ -871,6 +954,13 @@ export class RqliteClient {
       }
     }
 
+    if (redirects > this.maxRedirects && redirectUrl !== undefined) {
+      return err(
+        new ConnectionError(`too many redirects: ${String(redirects)}, last to ${redirectUrl}`, {
+          url: redirectUrl
+        })
+      )
+    }
     return err(lastError ?? new ConnectionError("max retries exceeded"))
   }
 }
@@ -892,7 +982,7 @@ export function createRqliteClient(config: RqliteConfig): RqliteClient {
 // Internal Helpers
 // =============================================================================
 
-type ClientError = ConnectionError | AuthenticationError | QueryError
+type ClientError = RqliteClientError
 
 const PATH_CHECK_ORIGIN = "http://node.invalid"
 
@@ -939,6 +1029,84 @@ function normaliseBaseUrl(apiAddr: string, scheme: string): string {
 }
 
 /** Whether a base URL's scheme is one the client may send requests over. */
+/** A host and its port, as `host:port`, `[v6]:port` or a name. */
+const HOST_PORT = /^(?:\[[0-9a-fA-F:.]+\]|[^\s:/?#[\]@]+):(\d{1,5})$/
+
+/**
+ * Strip an `http://` or `https://` scheme from a configured host and check what's left is
+ * `host:port`.
+ * @param value the configured host
+ * @param field the config field, named in the error
+ * @returns the host without its scheme
+ * @throws {ConfigError} when the host isn't `host:port`
+ */
+function hostPortOf(value: unknown, field: string): string {
+  if (typeof value !== "string") {
+    throw new ConfigError(`${field} must be a string of the form host:port`)
+  }
+  const unschemed = value.replace(/^https?:\/\//, "")
+  // A loop, not /\/+$/: that regex backtracks on a long run of slashes not at the end.
+  let end = unschemed.length
+  while (end > 0 && unschemed[end - 1] === "/") {
+    end--
+  }
+  const bare = unschemed.slice(0, end)
+  const match = HOST_PORT.exec(bare)
+  const port = match === null ? 0 : Number(match[1])
+  if (port < 1 || port > 65535) {
+    throw new ConfigError(
+      `${field} ${JSON.stringify(value)} must be host:port, such as localhost:4001`
+    )
+  }
+  return bare
+}
+
+/**
+ * The primary host without a scheme. A scheme is accepted only when it matches `tls`.
+ * @param host the configured `host`
+ * @param scheme the client's scheme, from `tls`
+ * @returns the host as `host:port`
+ * @throws {ConfigError} when the host's scheme disagrees with `tls`
+ */
+function primaryHost(host: string, scheme: string): string {
+  const given = /^(https?):\/\//.exec(host)?.[1]
+  if (given !== undefined && given !== scheme) {
+    throw new ConfigError(
+      `host ${JSON.stringify(host)} says ${given} but tls is ${String(scheme === "https")}`
+    )
+  }
+  return hostPortOf(host, "host")
+}
+
+/**
+ * Check a config before the client uses it, so a mistake fails at construction, not on every
+ * request.
+ * @param config the client config
+ * @throws {ConfigError} naming the first field that is out of range
+ */
+function validateConfig(config: RqliteConfig): void {
+  hostPortOf(config.host, "host")
+  for (const [i, seed] of (config.hosts ?? []).entries()) {
+    hostPortOf(seed, `hosts[${String(i)}]`)
+  }
+  const positive = { timeoutMs: config.timeoutMs, maxResponseBytes: config.maxResponseBytes }
+  for (const [field, value] of Object.entries(positive)) {
+    if (value !== undefined && !(Number.isFinite(value) && value > 0)) {
+      throw new ConfigError(`${field} must be a positive finite number, got ${String(value)}`)
+    }
+  }
+  const counts = {
+    maxRetries: config.maxRetries,
+    maxRedirects: config.maxRedirects,
+    retryBaseDelayMs: config.retryBaseDelayMs
+  }
+  for (const [field, value] of Object.entries(counts)) {
+    if (value !== undefined && !(Number.isInteger(value) && value >= 0)) {
+      throw new ConfigError(`${field} must be a whole number of 0 or more, got ${String(value)}`)
+    }
+  }
+}
+
 function hasAllowedScheme(baseUrl: string, allowedSchemes: Set<string>): boolean {
   return allowedSchemes.has(new URL(baseUrl).protocol)
 }
@@ -956,7 +1124,7 @@ function buildPeerList(
   extraHosts: string[] | undefined,
   allowedSchemes: Set<string>
 ): string[] {
-  const primary = `${scheme}://${host}`
+  const primary = `${scheme}://${primaryHost(host, scheme)}`
   if (extraHosts === undefined || extraHosts.length === 0) {
     return [primary]
   }
@@ -1023,13 +1191,37 @@ function linkSignals(target: AbortController, ...signals: (AbortSignal | undefin
   }
 }
 
-/** Sleep for the given number of milliseconds. */
-async function sleep(ms: number): Promise<void> {
+/**
+ * Sleep for the given number of milliseconds, ending early when any signal aborts.
+ * @param ms the delay
+ * @param signals signals that cut the sleep short
+ * @returns true when the full delay passed, false when a signal aborted
+ */
+async function sleep(ms: number, ...signals: (AbortSignal | undefined)[]): Promise<boolean> {
+  const live = signals.filter((signal): signal is AbortSignal => signal !== undefined)
+  if (live.some((signal) => signal.aborted)) {
+    return false
+  }
   if (ms <= 0) {
-    return
+    return true
   }
   return new Promise((resolve) => {
-    setTimeout(resolve, ms)
+    const finish = (completed: boolean): void => {
+      clearTimeout(timer)
+      for (const signal of live) {
+        signal.removeEventListener("abort", onAbort)
+      }
+      resolve(completed)
+    }
+    const onAbort = (): void => {
+      finish(false)
+    }
+    const timer = setTimeout(() => {
+      finish(true)
+    }, ms)
+    for (const signal of live) {
+      signal.addEventListener("abort", onAbort)
+    }
   })
 }
 
@@ -1047,10 +1239,12 @@ async function handleResponse<T>(
   parse: JsonParser | undefined
 ): Promise<Result<T, ClientError>> {
   if (response.status === 401) {
+    await discard(response)
     return err(new AuthenticationError("unauthorized"))
   }
 
   if (response.status === 403) {
+    await discard(response)
     return err(new AuthenticationError("forbidden"))
   }
 
@@ -1058,7 +1252,11 @@ async function handleResponse<T>(
     const read = await readText(response, ERROR_BODY_BYTES, true).catch(() => undefined)
     const body = read?.ok === true && read.text !== "" ? read.text : undefined
     return err(
-      new ConnectionError(`rqlite returned HTTP ${String(response.status)}`, { url, body })
+      new ConnectionError(`rqlite returned HTTP ${String(response.status)}`, {
+        url,
+        body,
+        status: response.status
+      })
     )
   }
 
@@ -1068,8 +1266,12 @@ async function handleResponse<T>(
       return err(new ConnectionError("response too large", { url }))
     }
     return ok(read.value as T)
-  } catch {
-    return err(new ConnectionError("failed to parse response as JSON", { url }))
+  } catch (error) {
+    // An abort while reading the body is the request's timeout, cancel or destroy, not bad JSON.
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw error
+    }
+    return err(new ConnectionError("failed to parse response as JSON", { url, cause: error }))
   }
 }
 
@@ -1147,7 +1349,25 @@ function encodeBody(body: unknown): Result<string | undefined, QueryError> {
   try {
     return ok(stringifyJson(body))
   } catch (error) {
+    if (error instanceof IllFormedStringError) {
+      return err(
+        new QueryError("statement has a string that is not well-formed utf-16", { cause: error })
+      )
+    }
     return err(new QueryError("statements cannot be encoded as json", { cause: error }))
+  }
+}
+
+/**
+ * Cancel a response body the client won't read, so the runtime can release its connection. Node's
+ * fetch holds a pooled connection until the body is consumed or collected.
+ * @param response the response being dropped
+ */
+async function discard(response: Response): Promise<void> {
+  // A custom fetch may hand back a response with no body stream.
+  const stream = response.body as ReadableStream<Uint8Array> | null | undefined
+  if (stream !== null && stream !== undefined && !response.bodyUsed) {
+    await stream.cancel().catch(() => undefined)
   }
 }
 
@@ -1187,11 +1407,20 @@ const NEVER_SENT_CODES = new Set([
   "EAI_AGAIN"
 ])
 
+/**
+ * Deno's fetch sets no error code. Its cause's message names the failed phase, and a `Connect`
+ * failure (refused, unresolvable, unreachable) means no byte of the request left.
+ */
+const DENO_CONNECT_FAILURE = "client error (Connect)"
+
 /** Whether a fetch error proves the request was never sent, so even a write may be retried. */
 function neverSent(error: unknown): boolean {
   for (let e: unknown = error, depth = 0; e instanceof Error && depth < 4; depth++) {
     const { code } = e as Error & { code?: unknown }
     if (typeof code === "string" && NEVER_SENT_CODES.has(code)) {
+      return true
+    }
+    if (e.message.includes(DENO_CONNECT_FAILURE)) {
       return true
     }
     e = e.cause
@@ -1200,7 +1429,7 @@ function neverSent(error: unknown): boolean {
 }
 
 /** Whether a failed request may be sent again: always for a read, for a write only if it never left. */
-function retryable(options: RequestOptions, error: unknown): boolean {
+function retryable(options: HttpCall, error: unknown): boolean {
   return options.idempotent !== false || neverSent(error)
 }
 
@@ -1209,7 +1438,8 @@ function mapFetchError(error: unknown, url: string): ConnectionError {
   if (error instanceof DOMException && error.name === "AbortError") {
     return new ConnectionError("request timed out", {
       url,
-      cause: error
+      cause: error,
+      reason: "timeout"
     })
   }
 
@@ -1236,12 +1466,46 @@ type RqliteExecuteResponse = {
   error?: string
 }
 
+/** rqlite's structured per-statement error, sent instead of or beside `error`. */
+type RqliteErrorV2 = {
+  message?: string
+  sqlite?: { code?: number; extended_code?: number }
+}
+
+/** The error fields every per-statement result item may carry. */
+type RqliteItemError = {
+  error?: string
+  error_v2?: RqliteErrorV2
+}
+
+/**
+ * The error a per-statement result reports, from `error_v2` first, then `error`.
+ * @param item the result item
+ * @param statementIndex its index in the batch
+ * @returns the error, or undefined when the statement succeeded
+ */
+function itemError(item: RqliteItemError, statementIndex: number): QueryError | undefined {
+  const v2 = isRecord(item.error_v2) ? item.error_v2 : undefined
+  if (v2 === undefined && item.error === undefined) {
+    return undefined
+  }
+  const message =
+    typeof v2?.message === "string" && v2.message !== ""
+      ? v2.message
+      : (item.error ?? "statement failed")
+  const sqlite = isRecord(v2?.sqlite) ? v2.sqlite : undefined
+  return new QueryError(message, {
+    statementIndex,
+    code: typeof sqlite?.code === "number" ? sqlite.code : undefined,
+    extendedCode: typeof sqlite?.extended_code === "number" ? sqlite.extended_code : undefined
+  })
+}
+
 /** A single result item from rqlite's execute response. */
-type RqliteExecuteResultItem = {
+type RqliteExecuteResultItem = RqliteItemError & {
   last_insert_id?: number | bigint
   rows_affected?: number
   time?: number
-  error?: string
 }
 
 /** Add `timings` to a request's query parameters when the client asks rqlite for timings. */
@@ -1253,7 +1517,10 @@ function withTimings(
 }
 
 /** Build query parameters for execute requests. */
-function buildExecuteParams(options?: ExecuteOptions): Record<string, string> | undefined {
+function buildExecuteParams(
+  options: ExecuteOptions | undefined,
+  requestTimeoutMs: number
+): Record<string, string> | undefined {
   if (options === undefined) {
     return undefined
   }
@@ -1267,8 +1534,20 @@ function buildExecuteParams(options?: ExecuteOptions): Record<string, string> | 
   }
   if (options.wait === true) {
     params.wait = ""
+    // The server answers 408 before the client gives up, so a slow flush reads as one.
+    params.timeout = `${String(waitTimeoutMs(requestTimeoutMs))}ms`
   }
   return Object.keys(params).length > 0 ? params : undefined
+}
+
+/**
+ * The server-side wait for a queue flush: four fifths of the request timeout, so the server's 408
+ * arrives before the client aborts.
+ * @param requestTimeoutMs the request timeout
+ * @returns the wait, in whole milliseconds, at least 1
+ */
+function waitTimeoutMs(requestTimeoutMs: number): number {
+  return Math.max(1, Math.floor((requestTimeoutMs * 4) / 5))
 }
 
 /**
@@ -1288,9 +1567,10 @@ function parseExecuteResponse(
   }
 
   const results: ExecuteResult[] = []
-  for (const item of items.value) {
-    if (item.error !== undefined) {
-      return err(new QueryError(item.error))
+  for (const [statementIndex, item] of items.value.entries()) {
+    const failure = itemError(item, statementIndex)
+    if (failure !== undefined) {
+      return err(failure)
     }
     results.push({
       lastInsertId: item.last_insert_id ?? 0,
@@ -1312,12 +1592,11 @@ type RqliteQueryResponse = {
 }
 
 /** A single result item from rqlite's query response. */
-type RqliteQueryResultItem = {
+type RqliteQueryResultItem = RqliteItemError & {
   columns?: string[]
   types?: string[]
   values?: SqlValue[][]
   time?: number
-  error?: string
 }
 
 /** Build query parameters for query requests. */
@@ -1325,26 +1604,38 @@ function buildQueryParams(
   options: QueryOptions | undefined,
   config: RqliteConfig
 ): Record<string, string> | undefined {
+  const params = readParams(options, config)
+  if (options?.associative === true) {
+    params.associative = ""
+  }
+  return Object.keys(params).length > 0 ? params : undefined
+}
+
+/**
+ * The read parameters every reading call sends: the consistency level and freshness, each from the
+ * call or else the client's default.
+ * @param options the call's read options
+ * @param config the client config, for defaults
+ * @returns the query parameters
+ */
+function readParams(
+  options: ReadOptions | undefined,
+  config: RqliteConfig
+): Record<string, string> {
   const level = options?.level ?? config.consistencyLevel
-  const freshness = options?.freshness ?? config.freshness
-  const associative = options?.associative
-
+  const freshness = options?.freshness === undefined ? config.freshness : options.freshness
   const params: Record<string, string> = {}
-
   if (level !== undefined) {
     params.level = level
   }
-  if (freshness !== undefined) {
+  // rqlite checks freshness only on reads at `none`; every other level ignores it.
+  if (level === "none" && freshness !== undefined && freshness !== null) {
     params.freshness = freshness.freshness
     if (freshness.freshnessStrict === true) {
       params.freshness_strict = ""
     }
   }
-  if (associative === true) {
-    params.associative = ""
-  }
-
-  return Object.keys(params).length > 0 ? params : undefined
+  return params
 }
 
 /**
@@ -1360,9 +1651,10 @@ function parseQueryResponse(raw: unknown, expected: number): Result<QueryResult[
   }
 
   const results: QueryResult[] = []
-  for (const item of items.value) {
-    if (item.error !== undefined) {
-      return err(new QueryError(item.error))
+  for (const [statementIndex, item] of items.value.entries()) {
+    const failure = itemError(item, statementIndex)
+    if (failure !== undefined) {
+      return err(failure)
     }
     results.push({
       columns: item.columns ?? [],
@@ -1385,54 +1677,58 @@ type RqliteRequestResponse = {
 }
 
 /** A single result item from rqlite's request response — may be execute or query shaped. */
-type RqliteRequestResultItem = {
+type RqliteRequestResultItem = RqliteItemError & {
   last_insert_id?: number | bigint
   rows_affected?: number
   columns?: string[]
   types?: string[]
   values?: SqlValue[][]
   time?: number
-  error?: string
 }
 
 /** Build query parameters for unified request operations. */
 function buildRequestParams(
-  options: RequestOpts | undefined,
+  options: RequestBatchOptions | undefined,
   config: RqliteConfig
 ): Record<string, string> | undefined {
-  const level = options?.level ?? config.consistencyLevel
-  const freshness = options?.freshness ?? config.freshness
-
-  const params: Record<string, string> = {}
-
-  if (options?.transaction === true) {
-    params.transaction = ""
-  }
-  if (level !== undefined) {
-    params.level = level
-  }
-  if (freshness !== undefined) {
-    params.freshness = freshness.freshness
-    if (freshness.freshnessStrict === true) {
-      params.freshness_strict = ""
-    }
-  }
-
+  const params: Record<string, string> = options?.transaction === true ? { transaction: "" } : {}
+  Object.assign(params, readParams(options, config))
   return Object.keys(params).length > 0 ? params : undefined
 }
 
 /**
- * Extract the SQL string from a statement in array format.
- * Statements can be `["SQL"]` or `["SQL", param1, param2, ...]`.
+ * Convert a statement to the shape rqlite reads, turning a {@link SqlStatement} object into
+ * `[sql, ...params]`.
+ * @param statement a batch statement
+ * @returns the statement as sent
  */
-function extractSql(statement: unknown): string | undefined {
-  if (Array.isArray(statement) && typeof statement[0] === "string") {
-    return statement[0]
+function toWire(statement: Statement): unknown {
+  if (isSqlStatement(statement)) {
+    return [statement.sql, ...(statement.params ?? [])]
   }
+  // Anything else goes as given; rqlite rejects what it can't read.
+  return statement
+}
+
+/** Whether a value is a {@link SqlStatement} object. */
+function isSqlStatement(value: unknown): value is SqlStatement {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    typeof (value as { sql?: unknown }).sql === "string"
+  )
+}
+
+/** Extract the SQL string from a statement, or undefined when it has none. */
+function extractSql(statement: unknown): string | undefined {
   if (typeof statement === "string") {
     return statement
   }
-  return undefined
+  if (Array.isArray(statement)) {
+    return typeof statement[0] === "string" ? statement[0] : undefined
+  }
+  return isSqlStatement(statement) ? statement.sql : undefined
 }
 
 /** Check whether a SQL string is a read (SELECT) statement. */
@@ -1443,7 +1739,7 @@ function isSelectStatement(sql: string): boolean {
 /** Parse the raw rqlite request response into typed results. */
 function parseRequestResponse(
   raw: unknown,
-  statements: unknown[]
+  statements: Statement[]
 ): Result<RequestResult[], ClientError> {
   const items = resultItems<RqliteRequestResultItem>(raw, "request", statements.length, true)
   if (!items.ok) {
@@ -1453,8 +1749,9 @@ function parseRequestResponse(
   const results: RequestResult[] = []
   for (let i = 0; i < items.value.length; i++) {
     const item = items.value[i]
-    if (item.error !== undefined) {
-      return err(new QueryError(item.error))
+    const failure = itemError(item, i)
+    if (failure !== undefined) {
+      return err(failure)
     }
 
     const sql = extractSql(statements[i])
@@ -1545,12 +1842,16 @@ function resultItems<Item>(
 
 /** Raw node object from rqlite's `/nodes` endpoint. */
 type RqliteNodeItem = {
-  id: string
-  api_addr: string
+  id?: string
+  api_addr?: string
   addr: string
+  voter?: boolean
   leader: boolean
   reachable: boolean
+  version?: string
+  error?: string
   time?: number
+  time_s?: string
 }
 
 /** Raw response from rqlite's `/nodes` endpoint. */
@@ -1560,7 +1861,7 @@ type RqliteNodesResponse = Record<string, RqliteNodeItem>
  * Map a raw `/nodes` response to typed nodes.
  * @param raw the parsed JSON body
  * @returns the nodes, or undefined when the body is not an object of node objects, each with a
- *   string `api_addr` and a boolean `reachable`
+ *   boolean `reachable` and, if present, a string `api_addr`
  */
 function parseNodesResponse(raw: unknown): ClusterNode[] | undefined {
   if (!isRecord(raw) || Array.isArray(raw)) {
@@ -1569,7 +1870,9 @@ function parseNodesResponse(raw: unknown): ClusterNode[] | undefined {
   const values = Object.values(raw)
   const wellFormed = values.every(
     (node) =>
-      isRecord(node) && typeof node.api_addr === "string" && typeof node.reachable === "boolean"
+      isRecord(node) &&
+      (node.api_addr === undefined || typeof node.api_addr === "string") &&
+      typeof node.reachable === "boolean"
   )
   if (!wellFormed) {
     return undefined
@@ -1578,8 +1881,12 @@ function parseNodesResponse(raw: unknown): ClusterNode[] | undefined {
     id: node.id,
     apiAddr: node.api_addr,
     addr: node.addr,
+    voter: node.voter !== false,
     leader: node.leader,
     reachable: node.reachable,
-    time: node.time
+    version: node.version,
+    error: node.error,
+    time: node.time,
+    timeS: node.time_s
   }))
 }

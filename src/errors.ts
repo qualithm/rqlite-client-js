@@ -1,8 +1,10 @@
 /**
  * Error hierarchy for rqlite client operations.
  *
- * All errors extend {@link RqliteError}. Use the static `isError()` method
- * on each class for type narrowing without `instanceof`.
+ * All errors extend {@link RqliteError}. Each class's static `isError()` matches an instance or
+ * any object carrying its `tag`, so it still works when two copies of this package are
+ * installed and `instanceof` would fail. Client methods return a {@link RqliteClientError},
+ * whose `tag` narrows in a `switch`.
  *
  * @example
  * ```ts
@@ -20,22 +22,52 @@ const CONNECTION_ERROR_TAG = "ConnectionError" as const
 const QUERY_ERROR_TAG = "QueryError" as const
 const AUTHENTICATION_ERROR_TAG = "AuthenticationError" as const
 const CONFIG_ERROR_TAG = "ConfigError" as const
+const DUPLICATE_COLUMN_ERROR_TAG = "DuplicateColumnError" as const
+
+/** Every tag an error from this package carries. */
+export type RqliteErrorTag =
+  | "RqliteError"
+  | "ConnectionError"
+  | "QueryError"
+  | "AuthenticationError"
+  | "ConfigError"
+  | "DuplicateColumnError"
+
+const ERROR_TAGS: ReadonlySet<unknown> = new Set<RqliteErrorTag>([
+  RQLITE_ERROR_TAG,
+  CONNECTION_ERROR_TAG,
+  QUERY_ERROR_TAG,
+  AUTHENTICATION_ERROR_TAG,
+  CONFIG_ERROR_TAG,
+  DUPLICATE_COLUMN_ERROR_TAG
+])
+
+/** The `tag` of an object, if it has one. */
+function tagOf(value: unknown): unknown {
+  return typeof value === "object" && value !== null ? (value as { tag?: unknown }).tag : undefined
+}
 
 /** Base error for all rqlite client errors. */
 export class RqliteError extends Error {
   /** Discriminant tag for identifying error types without `instanceof`. */
-  readonly tag: string = RQLITE_ERROR_TAG
+  readonly tag: RqliteErrorTag = RQLITE_ERROR_TAG
 
   constructor(message: string, options?: ErrorOptions) {
     super(message, options)
     this.name = "RqliteError"
   }
 
-  /** Type-narrowing check for any RqliteError. */
+  /** Type-narrowing check for any RqliteError: an instance, or an object with any of its tags. */
   static isError(value: unknown): value is RqliteError {
-    return value instanceof RqliteError
+    return value instanceof RqliteError || ERROR_TAGS.has(tagOf(value))
   }
 }
+
+/** SQLite's primary result code for a constraint violation. */
+const SQLITE_CONSTRAINT = 19
+
+/** Why a request stopped without an answer. */
+export type ConnectionStopReason = "timeout" | "aborted" | "destroyed"
 
 /** Error connecting to the rqlite cluster. */
 export class ConnectionError extends RqliteError {
@@ -51,16 +83,35 @@ export class ConnectionError extends RqliteError {
    */
   readonly body: string | undefined
 
-  constructor(message: string, options?: ErrorOptions & { url?: string; body?: string }) {
+  /** The HTTP status of a non-2xx response, if the server answered. */
+  readonly status: number | undefined
+
+  /**
+   * Why the request stopped without an answer: its attempt timed out, the caller's signal aborted
+   * it (the signal's reason is the `cause`), or the client was destroyed.
+   */
+  readonly reason: ConnectionStopReason | undefined
+
+  constructor(
+    message: string,
+    options?: ErrorOptions & {
+      url?: string
+      body?: string
+      status?: number
+      reason?: ConnectionStopReason
+    }
+  ) {
     super(message, options)
     this.name = "ConnectionError"
     this.url = options?.url
     this.body = options?.body
+    this.status = options?.status
+    this.reason = options?.reason
   }
 
-  /** Type-narrowing check for ConnectionError. */
+  /** Type-narrowing check for ConnectionError: an instance, or an object with its tag. */
   static override isError(value: unknown): value is ConnectionError {
-    return value instanceof ConnectionError
+    return value instanceof ConnectionError || tagOf(value) === CONNECTION_ERROR_TAG
   }
 }
 
@@ -75,15 +126,46 @@ export class QueryError extends RqliteError {
    */
   readonly outcomeUnknown: boolean
 
-  constructor(message: string, options?: ErrorOptions & { outcomeUnknown?: boolean }) {
+  /** The 0-based index of the failing statement in a batch, when rqlite reported it per statement. */
+  readonly statementIndex: number | undefined
+
+  /** SQLite's primary result code (e.g. 19 for a constraint), when rqlite sent `error_v2`. */
+  readonly code: number | undefined
+
+  /** SQLite's extended result code (e.g. 2067 for a UNIQUE constraint), when rqlite sent it. */
+  readonly extendedCode: number | undefined
+
+  constructor(
+    message: string,
+    options?: ErrorOptions & {
+      outcomeUnknown?: boolean
+      statementIndex?: number
+      code?: number
+      extendedCode?: number
+    }
+  ) {
     super(message, options)
     this.name = "QueryError"
     this.outcomeUnknown = options?.outcomeUnknown ?? false
+    this.statementIndex = options?.statementIndex
+    this.code = options?.code
+    this.extendedCode = options?.extendedCode
   }
 
-  /** Type-narrowing check for QueryError. */
+  /**
+   * Whether SQLite rejected the statement for a constraint: UNIQUE, PRIMARY KEY, NOT NULL, CHECK or
+   * FOREIGN KEY. Reads the result code, so it needs rqlite's `error_v2`; otherwise it's false.
+   * @returns true for SQLITE_CONSTRAINT and its extended codes
+   */
+  isConstraintViolation(): boolean {
+    const primary =
+      this.code ?? (this.extendedCode === undefined ? undefined : this.extendedCode & 0xff)
+    return primary === SQLITE_CONSTRAINT
+  }
+
+  /** Type-narrowing check for QueryError: an instance, or an object with its tag. */
   static override isError(value: unknown): value is QueryError {
-    return value instanceof QueryError
+    return value instanceof QueryError || tagOf(value) === QUERY_ERROR_TAG
   }
 }
 
@@ -97,9 +179,9 @@ export class AuthenticationError extends RqliteError {
     this.name = "AuthenticationError"
   }
 
-  /** Type-narrowing check for AuthenticationError. */
+  /** Type-narrowing check for AuthenticationError: an instance, or an object with its tag. */
   static override isError(value: unknown): value is AuthenticationError {
-    return value instanceof AuthenticationError
+    return value instanceof AuthenticationError || tagOf(value) === AUTHENTICATION_ERROR_TAG
   }
 }
 
@@ -113,8 +195,34 @@ export class ConfigError extends RqliteError {
     this.name = "ConfigError"
   }
 
-  /** Type-narrowing check for ConfigError. */
+  /** Type-narrowing check for ConfigError: an instance, or an object with its tag. */
   static override isError(value: unknown): value is ConfigError {
-    return value instanceof ConfigError
+    return value instanceof ConfigError || tagOf(value) === CONFIG_ERROR_TAG
   }
 }
+
+/**
+ * Error thrown by `toRows` and `toRowsPaginated` when a result has two columns with the same name,
+ * so a keyed row would silently keep only the last. Alias the columns in the SQL.
+ */
+export class DuplicateColumnError extends RqliteError {
+  /** Discriminant tag — always `"DuplicateColumnError"`. */
+  override readonly tag = DUPLICATE_COLUMN_ERROR_TAG
+
+  /** Each column name that appears more than once. */
+  readonly columns: string[]
+
+  constructor(columns: string[], options?: ErrorOptions) {
+    super(`duplicate column name ${columns.join(", ")} in result; alias it`, options)
+    this.name = "DuplicateColumnError"
+    this.columns = columns
+  }
+
+  /** Type-narrowing check for DuplicateColumnError: an instance, or an object with its tag. */
+  static override isError(value: unknown): value is DuplicateColumnError {
+    return value instanceof DuplicateColumnError || tagOf(value) === DUPLICATE_COLUMN_ERROR_TAG
+  }
+}
+
+/** Every error a client method returns. Narrow it with `switch (error.tag)`. */
+export type RqliteClientError = ConnectionError | AuthenticationError | QueryError
