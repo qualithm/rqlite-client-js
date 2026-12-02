@@ -198,18 +198,41 @@ if (insert.ok) {
 }
 
 // Batch execute: each statement is a string, [sql, ...params], [sql, { name: value }]
-// or { sql, params }
-const batch = await client.executeBatch([
-  ["INSERT INTO foo(name) VALUES(?)", "one"],
-  ["INSERT INTO foo(name) VALUES(:name)", { name: "two" }],
-  { sql: "INSERT INTO foo(name) VALUES(?)", params: ["three"] }
-])
+// or { sql, params }. With transaction: true a failure applies none of them.
+const batch = await client.executeBatch(
+  [
+    ["INSERT INTO foo(name) VALUES(?)", "one"],
+    ["INSERT INTO foo(name) VALUES(:name)", { name: "two" }],
+    { sql: "INSERT INTO foo(name) VALUES(?)", params: ["three"] }
+  ],
+  { transaction: true }
+)
 
 // Queue mode — returns immediately, write applied asynchronously
 await client.execute("INSERT INTO foo(name) VALUES(?)", ["queued"], { queue: true })
 
 // Wait mode — block until the queue flushes this write; success doesn't mean the write succeeded
 await client.execute("INSERT INTO foo(name) VALUES(?)", ["waited"], { queue: true, wait: true })
+```
+
+#### Partial Batches
+
+Without `transaction: true`, rqlite runs every statement in a batch and applies each one that
+succeeds. When any fails, the batch returns a `BatchError`, a `QueryError` with `failedIndex`, one
+outcome per statement in `results`, and `transaction`. Retry only the statements that failed:
+resending the whole batch applies the others twice. With `transaction: true` nothing is applied, and
+`results` marks the other statements as rolled back or not run.
+
+```ts
+import { BatchError } from "@qualithm/rqlite-client"
+
+const result = await client.executeBatch(statements)
+if (!result.ok) {
+  const { error } = result
+  if (error instanceof BatchError && !error.transaction) {
+    const failed = statements.filter((_, i) => error.results[i]?.ok === false)
+  }
+}
 ```
 
 #### RETURNING

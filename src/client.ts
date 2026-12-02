@@ -4,6 +4,7 @@
 
 import {
   AuthenticationError,
+  BatchError,
   ConfigError,
   ConnectionError,
   QueryError,
@@ -275,7 +276,8 @@ export class RqliteClient implements RqliteClientLike {
     }
     return parseExecuteResponse(
       result.value,
-      options?.queue === true ? undefined : statements.length
+      options?.queue === true ? undefined : statements.length,
+      options?.transaction === true
     )
   }
 
@@ -337,7 +339,7 @@ export class RqliteClient implements RqliteClientLike {
     if (!result.ok) {
       return result
     }
-    return parseQueryResponse(result.value, statements.length)
+    return parseQueryResponse(result.value, statements.length, false)
   }
 
   /**
@@ -460,7 +462,7 @@ export class RqliteClient implements RqliteClientLike {
     if (!result.ok) {
       return result
     }
-    return parseRequestResponse(result.value, statements)
+    return parseRequestResponse(result.value, statements, options?.transaction === true)
   }
 
   /**
@@ -1704,22 +1706,60 @@ function waitTimeoutMs(requestTimeoutMs: number): number {
  */
 function parseExecuteResponse(
   raw: unknown,
-  expected: number | undefined
+  expected: number | undefined,
+  transaction: boolean
 ): Result<ExecuteResult[], ClientError> {
-  const items = resultItems<RqliteExecuteResultItem>(raw, "execute", expected, true)
+  const items = resultItems<RqliteExecuteResultItem>(raw, "execute", expected, true, transaction)
   if (!items.ok) {
     return items
   }
 
-  const results: ExecuteResult[] = []
-  for (const [statementIndex, item] of items.value.entries()) {
-    const failure = itemError(item, statementIndex)
-    if (failure !== undefined) {
-      return err(failure)
-    }
-    results.push(executeResult(item))
+  return settleBatch(
+    items.value.map((item, statementIndex) => {
+      const failure = itemError(item, statementIndex)
+      return failure === undefined ? ok(executeResult(item)) : err(failure)
+    }),
+    transaction,
+    expected
+  )
+}
+
+/**
+ * Return a batch's results when every statement succeeded, or a {@link BatchError} carrying each
+ * statement's outcome when any failed.
+ * @param outcomes one outcome per statement, in order
+ * @param transaction whether the batch ran in a transaction
+ * @returns the results, or the batch error
+ */
+function settleBatch<T>(
+  outcomes: Result<T, QueryError>[],
+  transaction: boolean,
+  expected = outcomes.length
+): Result<T[], ClientError> {
+  const failedIndex = outcomes.findIndex((outcome) => !outcome.ok)
+  if (failedIndex === -1) {
+    return ok(outcomes.map((outcome) => (outcome as { ok: true; value: T }).value))
   }
-  return ok(results)
+  const failure = (outcomes[failedIndex] as { ok: false; error: QueryError }).error
+  if (!transaction) {
+    return err(new BatchError(failure, failedIndex, outcomes, false))
+  }
+  // rqlite rolled the transaction back: nothing before the failure stuck, and nothing after ran.
+  const settled: Result<unknown, QueryError>[] = []
+  for (let i = 0; i < expected; i++) {
+    if (i === failedIndex) {
+      settled.push(err(failure))
+    } else if (i < failedIndex) {
+      settled.push(
+        err(new QueryError("rolled back with the failed transaction", { statementIndex: i }))
+      )
+    } else {
+      settled.push(
+        err(new QueryError("not run: the transaction failed earlier", { statementIndex: i }))
+      )
+    }
+  }
+  return err(new BatchError(failure, failedIndex, settled, true))
 }
 
 // =============================================================================
@@ -1785,26 +1825,31 @@ function readParams(
  * @param expected the number of statements sent
  * @returns the results, or the error rqlite or the response shape reported
  */
-function parseQueryResponse(raw: unknown, expected: number): Result<QueryResult[], ClientError> {
+function parseQueryResponse(
+  raw: unknown,
+  expected: number,
+  transaction: boolean
+): Result<QueryResult[], ClientError> {
   const items = resultItems<RqliteQueryResultItem>(raw, "query", expected, false)
   if (!items.ok) {
     return items
   }
 
-  const results: QueryResult[] = []
-  for (const [statementIndex, item] of items.value.entries()) {
-    const failure = itemError(item, statementIndex)
-    if (failure !== undefined) {
-      return err(failure)
-    }
-    results.push({
-      columns: item.columns ?? [],
-      types: item.types ?? [],
-      values: item.values ?? [],
-      time: item.time
-    })
-  }
-  return ok(results)
+  return settleBatch(
+    items.value.map((item, statementIndex): Result<QueryResult, QueryError> => {
+      const failure = itemError(item, statementIndex)
+      if (failure !== undefined) {
+        return err(failure)
+      }
+      return ok({
+        columns: item.columns ?? [],
+        types: item.types ?? [],
+        values: item.values ?? [],
+        time: item.time
+      })
+    }),
+    transaction
+  )
 }
 
 // =============================================================================
@@ -1880,37 +1925,41 @@ function isSelectStatement(sql: string): boolean {
 /** Parse the raw rqlite request response into typed results. */
 function parseRequestResponse(
   raw: unknown,
-  statements: Statement[]
+  statements: Statement[],
+  transaction: boolean
 ): Result<RequestResult[], ClientError> {
-  const items = resultItems<RqliteRequestResultItem>(raw, "request", statements.length, true)
+  const items = resultItems<RqliteRequestResultItem>(
+    raw,
+    "request",
+    statements.length,
+    true,
+    transaction
+  )
   if (!items.ok) {
     return items
   }
 
-  const results: RequestResult[] = []
-  for (let i = 0; i < items.value.length; i++) {
-    const item = items.value[i]
-    const failure = itemError(item, i)
-    if (failure !== undefined) {
-      return err(failure)
-    }
-
-    const sql = extractSql(statements[i])
-    const isQuery = sql !== undefined && isSelectStatement(sql)
-
-    if (isQuery) {
-      results.push({
-        type: "query",
-        columns: item.columns ?? [],
-        types: item.types ?? [],
-        values: item.values ?? [],
-        time: item.time
-      })
-    } else {
-      results.push({ type: "execute", ...executeResult(item) })
-    }
-  }
-  return ok(results)
+  return settleBatch(
+    items.value.map((item, i): Result<RequestResult, QueryError> => {
+      const failure = itemError(item, i)
+      if (failure !== undefined) {
+        return err(failure)
+      }
+      const sql = extractSql(statements[i])
+      if (sql !== undefined && isSelectStatement(sql)) {
+        return ok({
+          type: "query",
+          columns: item.columns ?? [],
+          types: item.types ?? [],
+          values: item.values ?? [],
+          time: item.time
+        })
+      }
+      return ok({ type: "execute", ...executeResult(item) })
+    }),
+    transaction,
+    statements.length
+  )
 }
 
 // =============================================================================
@@ -1940,7 +1989,8 @@ function resultItems<Item>(
   raw: unknown,
   kind: string,
   expected: number | undefined,
-  writes: boolean
+  writes: boolean,
+  transaction = false
 ): Result<Item[], ClientError> {
   if (isRecord(raw) && typeof raw.error === "string") {
     return err(new QueryError(raw.error, { outcomeUnknown: writes }))
@@ -1962,7 +2012,16 @@ function resultItems<Item>(
   if (!wellFormed) {
     return err(new ConnectionError(`malformed ${kind} response`))
   }
-  if (expected !== undefined && items.length !== expected) {
+  // A failed transaction stops at the failing statement, so its results end with that error.
+  const last: unknown = items.at(-1)
+  const stoppedTransaction =
+    transaction &&
+    expected !== undefined &&
+    items.length > 0 &&
+    items.length < expected &&
+    isRecord(last) &&
+    (last.error !== undefined || (last.error_v2 !== undefined && last.error_v2 !== null))
+  if (expected !== undefined && items.length !== expected && !stoppedTransaction) {
     return err(
       new ConnectionError(
         `${kind} response has ${String(items.length)} results for ${String(expected)} statements`
