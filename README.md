@@ -63,11 +63,9 @@ if (result.ok) {
 | -------------- | -------------- | ------ |
 | 10.x           | 0.x            | Tested |
 
-The integration test suite runs against the rqlite image pinned in `docker-compose.test.yaml`:
-
-```bash
-docker compose -f docker-compose.test.yaml up -d
-```
+The integration test suite runs against the rqlite image pinned in `docker-compose.test.yaml`.
+`bun run test:integration` starts its own container on a free local port and removes only that
+container afterwards, so it needs Docker but no running rqlite.
 
 The package is ESM-only. CommonJS code on Node.js loads it with `require()` from Node.js 20.19 or
 22.12 onward, where `require(esm)` works without a flag; on older Node.js versions, use `import()`.
@@ -597,8 +595,8 @@ bun run build
 
 ```bash
 bun run test              # unit tests
-bun run test:integration  # against a real rqlite instance
-bun run test:coverage     # with coverage report
+bun run test:integration  # against a real rqlite instance in Docker
+bun run test:coverage     # unit tests with coverage report
 ```
 
 ### Linting & Formatting
