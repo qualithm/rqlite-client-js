@@ -42,6 +42,7 @@ export type {
   ReadyResult,
   RequestBatchOptions,
   RequestResult,
+  ReturnedRows,
   RqliteAuth,
   RqliteAuthProvider,
   RqliteConfig,

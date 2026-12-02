@@ -212,6 +212,21 @@ await client.execute("INSERT INTO foo(name) VALUES(?)", ["queued"], { queue: tru
 await client.execute("INSERT INTO foo(name) VALUES(?)", ["waited"], { queue: true, wait: true })
 ```
 
+#### RETURNING
+
+A write with a `RETURNING` clause comes back with its rows on `rows`, and `rowsAffected` counts them
+(rqlite reports rows, not a count, for these). `executeBatch()` and `requestBatch()` do the same per
+statement.
+
+```ts
+const claim = await client.execute("UPDATE job SET owner = ? WHERE owner IS NULL RETURNING id", [
+  "worker-1"
+])
+if (claim.ok && claim.value.rowsAffected > 0) {
+  console.log(claim.value.rows?.values) // [[42]]
+}
+```
+
 #### Large Integers
 
 By default every integer reads back as a `number`, which holds integers exactly only up to 2^53 − 1
