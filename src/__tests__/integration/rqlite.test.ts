@@ -10,10 +10,18 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest"
 
 import { RqliteClient } from "../../client"
-import { QueryError } from "../../errors"
+import { AuthenticationError, QueryError } from "../../errors"
+import { real } from "../../real"
 import { isErr, isOk } from "../../result"
 import type { Statement } from "../../types"
-import { getRqliteHost, startRqlite, stopRqlite, waitForReady } from "./harness"
+import {
+  AUTH_USER,
+  getRqliteAuthHost,
+  getRqliteHost,
+  startRqlite,
+  stopRqlite,
+  waitForReady
+} from "./harness"
 
 let client: RqliteClient
 let tableCount = 0
@@ -65,6 +73,16 @@ describe("rqlite integration", () => {
       expect(isOk(result)).toBe(true)
       if (result.ok) {
         expect(result.value.ready).toBe(true)
+      }
+    })
+
+    // Fails until qualithm/pm#5325: rqlite never writes the "[Leader]" marker the client looks for.
+    it.fails("reports a single node as leader", async () => {
+      const result = await client.ready()
+
+      expect(isOk(result)).toBe(true)
+      if (result.ok) {
+        expect(result.value.isLeader).toBe(true)
       }
     })
 
@@ -130,6 +148,47 @@ describe("rqlite integration", () => {
     })
   })
 
+  describe("values on the wire", () => {
+    it("binds a whole-number real as REAL", async () => {
+      const result = await client.query("SELECT ? / 2", [real(3)])
+
+      expect(isOk(result)).toBe(true)
+      if (result.ok) {
+        expect(result.value.values[0][0]).toBe(1.5)
+      }
+    })
+
+    it("round-trips an astral string unchanged", async () => {
+      const name = "rocket 🚀 𝄞"
+      await insertUser(name)
+      const result = await client.query(`SELECT name FROM ${users}`)
+
+      expect(isOk(result)).toBe(true)
+      if (result.ok) {
+        expect(result.value.values[0][0]).toBe(name)
+      }
+    })
+
+    it("reports a UNIQUE violation with its extended code", async () => {
+      const created = await client.execute(`CREATE UNIQUE INDEX ${users}_email ON ${users}(email)`)
+      expect(isOk(created)).toBe(true)
+      await insertUser("Uma")
+
+      const result = await client.execute(`INSERT INTO ${users}(name, email) VALUES(?, ?)`, [
+        "Uma",
+        "uma@example.com"
+      ])
+
+      expect(isErr(result)).toBe(true)
+      if (!result.ok) {
+        expect(QueryError.isError(result.error)).toBe(true)
+        const error = result.error as QueryError
+        expect(error.isConstraintViolation()).toBe(true)
+        expect(error.extendedCode).toBe(2067)
+      }
+    })
+  })
+
   describe("batch operations", () => {
     it("executes a batch of statements", async () => {
       const result = await client.executeBatch([
@@ -159,6 +218,44 @@ describe("rqlite integration", () => {
         expect(result.value).toHaveLength(2)
         expect(result.value[0].values).toHaveLength(1)
         expect(result.value[1].values[0][0]).toBe(3)
+      }
+    })
+  })
+
+  describe("queued writes", () => {
+    // Fails until qualithm/pm#5326: rqlite answers a queued write with an empty `results`.
+    it.fails("accepts a queued execute", async () => {
+      const result = await client.execute(
+        `INSERT INTO ${users}(name, email) VALUES(?, ?)`,
+        ["Queued", "queued@example.com"],
+        { queue: true }
+      )
+
+      expect(isOk(result)).toBe(true)
+    })
+
+    // Fails until qualithm/pm#5326, as above.
+    it.fails("accepts a queued execute that waits for the flush", async () => {
+      const result = await client.execute(
+        `INSERT INTO ${users}(name, email) VALUES(?, ?)`,
+        ["Waited", "waited@example.com"],
+        { queue: true, wait: true }
+      )
+
+      expect(isOk(result)).toBe(true)
+    })
+
+    it("applies a queued batch once the flush it waited for is done", async () => {
+      const result = await client.executeBatch(
+        [[`INSERT INTO ${users}(name, email) VALUES(?, ?)`, "Waited", "waited@example.com"]],
+        { queue: true, wait: true }
+      )
+      expect(isOk(result)).toBe(true)
+
+      const query = await client.query(`SELECT COUNT(*) FROM ${users} WHERE name = 'Waited'`)
+      expect(isOk(query)).toBe(true)
+      if (query.ok) {
+        expect(query.value.values[0][0]).toBe(1)
       }
     })
   })
@@ -202,6 +299,77 @@ describe("rqlite integration", () => {
         if (result.value[1].type === "query") {
           expect(result.value[1].values).toHaveLength(1)
         }
+      }
+    })
+  })
+
+  describe("unified request rows", () => {
+    // Fails until qualithm/pm#5335: requestBatch types results by a SELECT prefix.
+    it.fails("returns the rows of a WITH statement", async () => {
+      await insertUser("Wendy")
+      const result = await client.requestBatch([
+        [`WITH named AS (SELECT name FROM ${users}) SELECT name FROM named`]
+      ])
+
+      expect(isOk(result)).toBe(true)
+      if (result.ok) {
+        expect(result.value[0].type).toBe("query")
+        if (result.value[0].type === "query") {
+          expect(result.value[0].values).toEqual([["Wendy"]])
+        }
+      }
+    })
+
+    // Fails until qualithm/pm#5335, as above.
+    it.fails("returns the rows of an INSERT ... RETURNING", async () => {
+      const result = await client.requestBatch([
+        [`INSERT INTO ${users}(name, email) VALUES(?, ?) RETURNING name`, "Ret", "ret@example.com"]
+      ])
+
+      expect(isOk(result)).toBe(true)
+      if (result.ok) {
+        expect(result.value[0].type).toBe("query")
+        if (result.value[0].type === "query") {
+          expect(result.value[0].values).toEqual([["Ret"]])
+        }
+      }
+    })
+  })
+
+  describe("authentication", () => {
+    it("returns AuthenticationError without credentials", async () => {
+      const anonymous = new RqliteClient({ host: getRqliteAuthHost() })
+
+      const result = await anonymous.query("SELECT 1")
+
+      expect(isErr(result)).toBe(true)
+      if (!result.ok) {
+        expect(AuthenticationError.isError(result.error)).toBe(true)
+      }
+    })
+
+    it("returns AuthenticationError for a wrong password", async () => {
+      const wrong = new RqliteClient({
+        host: getRqliteAuthHost(),
+        auth: { username: AUTH_USER.username, password: "wrong" }
+      })
+
+      const result = await wrong.query("SELECT 1")
+
+      expect(isErr(result)).toBe(true)
+      if (!result.ok) {
+        expect(AuthenticationError.isError(result.error)).toBe(true)
+      }
+    })
+
+    it("queries with valid credentials", async () => {
+      const authed = new RqliteClient({ host: getRqliteAuthHost(), auth: AUTH_USER })
+
+      const result = await authed.query("SELECT 1")
+
+      expect(isOk(result)).toBe(true)
+      if (result.ok) {
+        expect(result.value.values).toEqual([[1]])
       }
     })
   })

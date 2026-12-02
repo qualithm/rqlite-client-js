@@ -264,7 +264,7 @@ describe("RqliteClient execute", () => {
       const fetchMock = mockFetch({
         ok: true,
         status: 200,
-        data: { results: [{ rows_affected: 1, time: 0.001 }] }
+        data: { results: [], sequence_number: 7 }
       })
       const client = createClient()
 
@@ -278,7 +278,7 @@ describe("RqliteClient execute", () => {
       const fetchMock = mockFetch({
         ok: true,
         status: 200,
-        data: { results: [{ rows_affected: 1, time: 0.001 }] }
+        data: { results: [], sequence_number: 7 }
       })
       const client = createClient()
 
@@ -292,21 +292,19 @@ describe("RqliteClient execute", () => {
       const fetchMock = mockFetch({
         ok: true,
         status: 200,
-        data: {
-          results: [
-            { rows_affected: 1, time: 0.001 },
-            { rows_affected: 1, time: 0.001 }
-          ]
-        }
+        data: { results: [], sequence_number: 7 }
       })
       const client = createClient()
 
-      await client.executeBatch([["INSERT INTO foo VALUES(1)"], ["INSERT INTO foo VALUES(2)"]], {
-        transaction: true,
-        queue: true,
-        wait: true
-      })
+      const result = await client.executeBatch(
+        [["INSERT INTO foo VALUES(1)"], ["INSERT INTO foo VALUES(2)"]],
+        { transaction: true, queue: true, wait: true }
+      )
 
+      expect(isOk(result)).toBe(true)
+      if (result.ok) {
+        expect(result.value).toEqual([])
+      }
       const url = fetchMock.mock.calls[0]?.[0] as string
       expect(url).toContain("transaction=")
       expect(url).toContain("queue=")

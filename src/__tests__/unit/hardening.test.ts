@@ -651,4 +651,116 @@ describe("client hardening", () => {
       expect(fetchMock).not.toHaveBeenCalled()
     })
   })
+
+  // ===========================================================================
+  // Failure modes with retries on
+  // ===========================================================================
+
+  describe("failure modes with default retries", () => {
+    /** A fetch that never settles until its signal aborts, counting each attempt. */
+    function hangingFetch(): ReturnType<typeof vi.fn> {
+      const fetchMock = vi.fn().mockImplementation(async (_url: string, init: RequestInit) => {
+        return new Promise((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () => {
+            reject(new DOMException("signal is aborted", "AbortError"))
+          })
+        })
+      })
+      vi.stubGlobal("fetch", fetchMock)
+      return fetchMock
+    }
+
+    it("stops a read on caller abort after one attempt", async () => {
+      const fetchMock = hangingFetch()
+      const client = createClient()
+      const controller = new AbortController()
+
+      const resultPromise = client.query("SELECT 1", undefined, { signal: controller.signal })
+      await vi.advanceTimersByTimeAsync(10)
+      controller.abort()
+      await vi.advanceTimersByTimeAsync(60_000)
+      const result = await resultPromise
+
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(isErr(result)).toBe(true)
+      if (!result.ok) {
+        expect(ConnectionError.isError(result.error)).toBe(true)
+        expect(result.error.message).toBe("request aborted")
+        expect((result.error as ConnectionError).reason).toBe("aborted")
+      }
+    })
+
+    it("stops a read on destroy after one attempt", async () => {
+      const fetchMock = hangingFetch()
+      const client = createClient()
+
+      const resultPromise = client.query("SELECT 1")
+      await vi.advanceTimersByTimeAsync(10)
+      client.destroy()
+      await vi.advanceTimersByTimeAsync(60_000)
+      const result = await resultPromise
+
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(isErr(result)).toBe(true)
+      if (!result.ok) {
+        expect(ConnectionError.isError(result.error)).toBe(true)
+        expect(result.error.message).toBe("client is destroyed")
+        expect((result.error as ConnectionError).reason).toBe("destroyed")
+      }
+    })
+
+    it("retries a timed-out read until retries run out", async () => {
+      const fetchMock = hangingFetch()
+      const client = createClient({ timeoutMs: 1_000 })
+
+      const resultPromise = client.query("SELECT 1")
+      await vi.advanceTimersByTimeAsync(60_000)
+      const result = await resultPromise
+
+      expect(fetchMock).toHaveBeenCalledTimes(4)
+      expect(isErr(result)).toBe(true)
+      if (!result.ok) {
+        expect(ConnectionError.isError(result.error)).toBe(true)
+        expect(result.error.message).toBe("request timed out")
+        expect((result.error as ConnectionError).reason).toBe("timeout")
+      }
+    })
+
+    it("never resends a timed-out write", async () => {
+      const fetchMock = hangingFetch()
+      const client = createClient({ timeoutMs: 1_000 })
+
+      const resultPromise = client.execute("INSERT INTO foo VALUES(1)")
+      await vi.advanceTimersByTimeAsync(60_000)
+      const result = await resultPromise
+
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(isErr(result)).toBe(true)
+      if (!result.ok) {
+        expect(ConnectionError.isError(result.error)).toBe(true)
+        expect(result.error.message).toBe("request timed out")
+        expect((result.error as ConnectionError).reason).toBe("timeout")
+      }
+    })
+
+    it("stops retrying a timed-out read when the caller aborts during backoff", async () => {
+      const fetchMock = hangingFetch()
+      const client = createClient({ timeoutMs: 1_000, retryBaseDelayMs: 5_000 })
+      const controller = new AbortController()
+
+      const resultPromise = client.query("SELECT 1", undefined, { signal: controller.signal })
+      await vi.advanceTimersByTimeAsync(1_100)
+      controller.abort()
+      await vi.advanceTimersByTimeAsync(60_000)
+      const result = await resultPromise
+
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(isErr(result)).toBe(true)
+      if (!result.ok) {
+        expect(ConnectionError.isError(result.error)).toBe(true)
+        expect(result.error.message).toBe("request aborted")
+        expect((result.error as ConnectionError).reason).toBe("aborted")
+      }
+    })
+  })
 })

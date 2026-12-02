@@ -10,9 +10,23 @@ Start a local rqlite node (default: `localhost:4001`):
 docker run -p 4001:4001 rqlite/rqlite:10.6.6@sha256:e98baaf915dcbb0abb43f6ef0c1ba7c1dc35efb3d0e63ecd42f313f7fecb7f0d
 ```
 
+`cluster-failover.ts` and `consistency-levels.ts` need your own 3-node cluster instead; their
+headers name the addresses they expect.
+
+## Environment Variables
+
+| Variable          | Used by                 | Default          |
+| ----------------- | ----------------------- | ---------------- |
+| `RQLITE_HOST`     | `basic-usage.ts`        | `localhost:4001` |
+| `RQLITE_FOLLOWER` | `consistency-levels.ts` | `localhost:4003` |
+
 ## Running Examples
 
+From a fresh clone, install dependencies first; the examples import the package from source, so no
+build is needed:
+
 ```bash
+bun install
 bun run examples/basic-usage.ts
 ```
 

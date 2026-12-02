@@ -11,3 +11,77 @@ services:
       timeout: 5s
       retries: 10
       start_period: 5s
+  rqlite-auth:
+    image: rqlite/rqlite:10.6.6@sha256:e98baaf915dcbb0abb43f6ef0c1ba7c1dc35efb3d0e63ecd42f313f7fecb7f0d
+    ports:
+      - "127.0.0.1::4001"
+    volumes:
+      - ./src/__tests__/integration/auth.json:/config/auth.json:ro
+    command: >
+      -node-id=1 -http-addr=0.0.0.0:4001 -raft-addr=0.0.0.0:4002 -auth=/config/auth.json
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:4001/readyz"]
+      interval: 2s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+  rqlite-node-1:
+    image: rqlite/rqlite:10.6.6@sha256:e98baaf915dcbb0abb43f6ef0c1ba7c1dc35efb3d0e63ecd42f313f7fecb7f0d
+    profiles: ["cluster"]
+    ports:
+      - "127.0.0.1:${RQLITE_NODE_1_PORT:-0}:4001"
+    command: >
+      -node-id=1 -http-addr=0.0.0.0:4001 -http-adv-addr=127.0.0.1:${RQLITE_NODE_1_PORT:-4001}
+      -raft-addr=0.0.0.0:4002 -raft-adv-addr=rqlite-node-1:4002 -bootstrap-expect=3
+      -join=rqlite-node-1:4002,rqlite-node-2:4002,rqlite-node-3:4002
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:4001/readyz"]
+      interval: 1s
+      timeout: 5s
+      retries: 30
+      start_period: 5s
+  rqlite-node-2:
+    image: rqlite/rqlite:10.6.6@sha256:e98baaf915dcbb0abb43f6ef0c1ba7c1dc35efb3d0e63ecd42f313f7fecb7f0d
+    profiles: ["cluster"]
+    ports:
+      - "127.0.0.1:${RQLITE_NODE_2_PORT:-0}:4001"
+    command: >
+      -node-id=2 -http-addr=0.0.0.0:4001 -http-adv-addr=127.0.0.1:${RQLITE_NODE_2_PORT:-4001}
+      -raft-addr=0.0.0.0:4002 -raft-adv-addr=rqlite-node-2:4002 -bootstrap-expect=3
+      -join=rqlite-node-1:4002,rqlite-node-2:4002,rqlite-node-3:4002
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:4001/readyz"]
+      interval: 1s
+      timeout: 5s
+      retries: 30
+      start_period: 5s
+  rqlite-node-3:
+    image: rqlite/rqlite:10.6.6@sha256:e98baaf915dcbb0abb43f6ef0c1ba7c1dc35efb3d0e63ecd42f313f7fecb7f0d
+    profiles: ["cluster"]
+    ports:
+      - "127.0.0.1:${RQLITE_NODE_3_PORT:-0}:4001"
+    command: >
+      -node-id=3 -http-addr=0.0.0.0:4001 -http-adv-addr=127.0.0.1:${RQLITE_NODE_3_PORT:-4001}
+      -raft-addr=0.0.0.0:4002 -raft-adv-addr=rqlite-node-3:4002 -bootstrap-expect=3
+      -join=rqlite-node-1:4002,rqlite-node-2:4002,rqlite-node-3:4002
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:4001/readyz"]
+      interval: 1s
+      timeout: 5s
+      retries: 30
+      start_period: 5s
+  rqlite-node-4:
+    image: rqlite/rqlite:10.6.6@sha256:e98baaf915dcbb0abb43f6ef0c1ba7c1dc35efb3d0e63ecd42f313f7fecb7f0d
+    profiles: ["cluster"]
+    ports:
+      - "127.0.0.1:${RQLITE_NODE_4_PORT:-0}:4001"
+    command: >
+      -node-id=4 -http-addr=0.0.0.0:4001 -http-adv-addr=127.0.0.1:${RQLITE_NODE_4_PORT:-4001}
+      -raft-addr=0.0.0.0:4002 -raft-adv-addr=rqlite-node-4:4002
+      -join=rqlite-node-1:4002,rqlite-node-2:4002,rqlite-node-3:4002
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:4001/readyz"]
+      interval: 1s
+      timeout: 5s
+      retries: 30
+      start_period: 5s
