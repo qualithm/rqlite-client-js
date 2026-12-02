@@ -340,10 +340,25 @@ export type ExecuteResult = {
    * is beyond `Number`'s safe range.
    */
   lastInsertId: number | bigint
-  /** Number of rows affected by the operation. */
+  /**
+   * Number of rows affected by the operation. For a statement with `RETURNING`, which rqlite
+   * answers with rows instead of a count, it's the number of rows returned.
+   */
   rowsAffected: number
   /** Server-reported execution time in seconds; `undefined` unless the client sets `timings`. */
   time?: number
+  /** The rows a `RETURNING` clause produced; `undefined` for a statement without one. */
+  rows?: ReturnedRows
+}
+
+/** Rows a write returned through `RETURNING`. */
+export type ReturnedRows = {
+  /** Column names. */
+  columns: string[]
+  /** Column types as reported by SQLite. */
+  types: string[]
+  /** Row data as arrays of values (one per row). */
+  values: SqlValue[][]
 }
 
 // =============================================================================
