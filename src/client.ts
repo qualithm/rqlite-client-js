@@ -16,16 +16,19 @@ import type {
   ExecuteOptions,
   ExecuteResult,
   FetchFunction,
+  NodesOptions,
   PageResult,
   PaginationOptions,
   QueryOptions,
   QueryResult,
   ReadOptions,
+  ReadyOptions,
   ReadyResult,
   RequestBatchOptions,
   RequestResult,
   RqliteAuth,
   RqliteAuthProvider,
+  RqliteClientLike,
   RqliteConfig,
   RqliteLogger,
   SqlParam,
@@ -88,7 +91,7 @@ const NOOP_LOGGER: RqliteLogger = {
 }
 
 /** rqlite HTTP client with connection management and authentication. */
-export class RqliteClient {
+export class RqliteClient implements RqliteClientLike {
   private readonly baseUrl: string
   private readonly allowedSchemes: Set<string>
   private readonly staticAuthHeader: string | undefined
@@ -516,10 +519,7 @@ export class RqliteClient {
    * }
    * ```
    */
-  async ready(options?: {
-    noleader?: boolean
-    signal?: AbortSignal
-  }): Promise<Result<ReadyResult, RqliteClientError>> {
+  async ready(options?: ReadyOptions): Promise<Result<ReadyResult, RqliteClientError>> {
     const params: Record<string, string> = {}
     if (options?.noleader === true) {
       params.noleader = ""
@@ -543,10 +543,7 @@ export class RqliteClient {
    * }
    * ```
    */
-  async nodes(options?: {
-    nonvoters?: boolean
-    signal?: AbortSignal
-  }): Promise<Result<ClusterNode[], RqliteClientError>> {
+  async nodes(options?: NodesOptions): Promise<Result<ClusterNode[], RqliteClientError>> {
     const params: Record<string, string> = {}
     if (options?.nonvoters === true) {
       params.nonvoters = ""
