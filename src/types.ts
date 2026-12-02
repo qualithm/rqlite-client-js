@@ -2,7 +2,9 @@
  * Core type definitions for the rqlite client.
  */
 
+import type { RqliteClientError } from "./errors.js"
 import type { SqlReal } from "./real.js"
+import type { Result } from "./result.js"
 
 // =============================================================================
 // Consistency & Freshness
@@ -419,4 +421,89 @@ export type ReadyResult = {
   ready: boolean
   /** Whether the node is the leader. */
   isLeader: boolean
+}
+
+// =============================================================================
+// Client Shape
+// =============================================================================
+
+/** Options for {@link RqliteClientLike.ready}. */
+export type ReadyOptions = {
+  /** Report ready even when the node has no leader. */
+  noleader?: boolean
+  /** Abort signal to cancel the request. */
+  signal?: AbortSignal
+}
+
+/** Options for {@link RqliteClientLike.nodes}. */
+export type NodesOptions = {
+  /** Include non-voting (read-only) nodes. */
+  nonvoters?: boolean
+  /** Abort signal to cancel the request. */
+  signal?: AbortSignal
+}
+
+/**
+ * Every public member of `RqliteClient`. Type a dependency with it to accept the real client or
+ * the mock from `@qualithm/rqlite-client/testing`.
+ */
+export type RqliteClientLike = {
+  /** Whether the client has been destroyed. */
+  readonly destroyed: boolean
+  /** Abort in-flight requests and fail later ones. */
+  destroy: () => void
+  /** Send a GET to a node path and parse the JSON response. */
+  get: <T>(
+    path: string,
+    params?: Record<string, string>,
+    signal?: AbortSignal
+  ) => Promise<Result<T, RqliteClientError>>
+  /** Send a POST to a node path and parse the JSON response. */
+  post: <T>(
+    path: string,
+    body: unknown,
+    params?: Record<string, string>,
+    signal?: AbortSignal
+  ) => Promise<Result<T, RqliteClientError>>
+  /** Execute one write statement. */
+  execute: (
+    sql: string,
+    params?: SqlParam[],
+    options?: ExecuteOptions
+  ) => Promise<Result<ExecuteResult, RqliteClientError>>
+  /** Execute a batch of write statements. */
+  executeBatch: (
+    statements: Statement[],
+    options?: ExecuteOptions
+  ) => Promise<Result<ExecuteResult[], RqliteClientError>>
+  /** Run one read statement. */
+  query: (
+    sql: string,
+    params?: SqlParam[],
+    options?: QueryOptions
+  ) => Promise<Result<QueryResult, RqliteClientError>>
+  /** Run a batch of read statements. */
+  queryBatch: (
+    statements: Statement[],
+    options?: QueryOptions
+  ) => Promise<Result<QueryResult[], RqliteClientError>>
+  /** Page through a read with LIMIT and OFFSET; throws the error of a failed page. */
+  queryPaginated: (
+    sql: string,
+    params?: SqlParam[],
+    options?: PaginationOptions & QueryOptions
+  ) => AsyncGenerator<PageResult<QueryResult>, void, undefined>
+  /** Run a mixed batch of reads and writes. */
+  requestBatch: (
+    statements: Statement[],
+    options?: RequestBatchOptions
+  ) => Promise<Result<RequestResult[], RqliteClientError>>
+  /** Read the node's `/status`. */
+  status: () => Promise<Result<Record<string, unknown>, RqliteClientError>>
+  /** Read the node's rqlite version. */
+  serverVersion: () => Promise<Result<string | undefined, RqliteClientError>>
+  /** Check the node's `/readyz`. */
+  ready: (options?: ReadyOptions) => Promise<Result<ReadyResult, RqliteClientError>>
+  /** List the cluster's nodes. */
+  nodes: (options?: NodesOptions) => Promise<Result<ClusterNode[], RqliteClientError>>
 }
