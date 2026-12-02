@@ -1517,6 +1517,32 @@ type RqliteExecuteResultItem = RqliteItemError & {
   last_insert_id?: number | bigint
   rows_affected?: number
   time?: number
+  // A statement with RETURNING runs through rqlite's query path and comes back with rows instead.
+  columns?: string[]
+  types?: string[]
+  values?: SqlValue[][]
+}
+
+/**
+ * Map an execute result item, reading the rows a `RETURNING` clause produced when it has columns.
+ * @param item the result item
+ * @returns the result, whose count falls back to the number of returned rows
+ */
+function executeResult(item: RqliteExecuteResultItem): ExecuteResult {
+  if (!Array.isArray(item.columns)) {
+    return {
+      lastInsertId: item.last_insert_id ?? 0,
+      rowsAffected: item.rows_affected ?? 0,
+      time: item.time
+    }
+  }
+  const values = item.values ?? []
+  return {
+    lastInsertId: item.last_insert_id ?? 0,
+    rowsAffected: item.rows_affected ?? values.length,
+    time: item.time,
+    rows: { columns: item.columns, types: item.types ?? [], values }
+  }
 }
 
 /** Add `timings` to a request's query parameters when the client asks rqlite for timings. */
@@ -1583,11 +1609,7 @@ function parseExecuteResponse(
     if (failure !== undefined) {
       return err(failure)
     }
-    results.push({
-      lastInsertId: item.last_insert_id ?? 0,
-      rowsAffected: item.rows_affected ?? 0,
-      time: item.time
-    })
+    results.push(executeResult(item))
   }
   return ok(results)
 }
@@ -1777,12 +1799,7 @@ function parseRequestResponse(
         time: item.time
       })
     } else {
-      results.push({
-        type: "execute",
-        lastInsertId: item.last_insert_id ?? 0,
-        rowsAffected: item.rows_affected ?? 0,
-        time: item.time
-      })
+      results.push({ type: "execute", ...executeResult(item) })
     }
   }
   return ok(results)
