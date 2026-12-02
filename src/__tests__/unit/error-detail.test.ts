@@ -145,6 +145,40 @@ describe("error detail", () => {
     expect(!result.ok && (result.error as QueryError).isConstraintViolation()).toBe(false)
   })
 
+  it("treats an error_v2 that isn't an object as a failure", async () => {
+    respond(
+      () => new Response(JSON.stringify({ results: [{ error_v2: "UNIQUE constraint failed" }] }))
+    )
+
+    const result = await createClient().execute("INSERT INTO users(email) VALUES('a')")
+
+    expect(!result.ok && result.error).toBeInstanceOf(QueryError)
+    expect(!result.ok && result.error.message).toBe("UNIQUE constraint failed")
+  })
+
+  it("reports an error response whose body read is cut off by the timeout as a timeout", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            init?.signal?.addEventListener("abort", () => {
+              controller.error(new DOMException("signal is aborted", "AbortError"))
+            })
+          }
+        })
+        return Promise.resolve(new Response(body, { status: 503 }))
+      })
+    )
+
+    const result = await createClient({ timeoutMs: 20 }).query("SELECT 1")
+
+    expect(!result.ok && result.error.message).toBe("request timed out")
+    expect(!result.ok && ConnectionError.isError(result.error) && result.error.reason).toBe(
+      "timeout"
+    )
+  })
+
   it("reads a constraint from the extended code alone", () => {
     expect(new QueryError("x", { extendedCode: 1555 }).isConstraintViolation()).toBe(true)
     expect(new QueryError("x", { extendedCode: 2 }).isConstraintViolation()).toBe(false)
