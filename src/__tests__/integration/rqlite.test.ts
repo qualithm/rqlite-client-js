@@ -11,6 +11,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest"
 
 import { RqliteClient } from "../../client"
 import { AuthenticationError, QueryError } from "../../errors"
+import { real } from "../../real"
 import { isErr, isOk } from "../../result"
 import type { Statement } from "../../types"
 import {
@@ -143,6 +144,47 @@ describe("rqlite integration", () => {
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
         expect(QueryError.isError(result.error)).toBe(true)
+      }
+    })
+  })
+
+  describe("values on the wire", () => {
+    it("binds a whole-number real as REAL", async () => {
+      const result = await client.query("SELECT ? / 2", [real(3)])
+
+      expect(isOk(result)).toBe(true)
+      if (result.ok) {
+        expect(result.value.values[0][0]).toBe(1.5)
+      }
+    })
+
+    it("round-trips an astral string unchanged", async () => {
+      const name = "rocket 🚀 𝄞"
+      await insertUser(name)
+      const result = await client.query(`SELECT name FROM ${users}`)
+
+      expect(isOk(result)).toBe(true)
+      if (result.ok) {
+        expect(result.value.values[0][0]).toBe(name)
+      }
+    })
+
+    it("reports a UNIQUE violation with its extended code", async () => {
+      const created = await client.execute(`CREATE UNIQUE INDEX ${users}_email ON ${users}(email)`)
+      expect(isOk(created)).toBe(true)
+      await insertUser("Uma")
+
+      const result = await client.execute(`INSERT INTO ${users}(name, email) VALUES(?, ?)`, [
+        "Uma",
+        "uma@example.com"
+      ])
+
+      expect(isErr(result)).toBe(true)
+      if (!result.ok) {
+        expect(QueryError.isError(result.error)).toBe(true)
+        const error = result.error as QueryError
+        expect(error.isConstraintViolation()).toBe(true)
+        expect(error.extendedCode).toBe(2067)
       }
     })
   })
