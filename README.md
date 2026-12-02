@@ -61,11 +61,12 @@ if (result.ok) {
 
 | rqlite version | Client version | Status |
 | -------------- | -------------- | ------ |
-| 10.x           | 0.x            | Tested |
+| 10.6.6         | 0.x            | Tested |
 
-The integration test suite runs against the rqlite image pinned in `docker-compose.test.yaml`.
-`bun run test:integration` starts its own container on a free local port and removes only that
-container afterwards, so it needs Docker but no running rqlite.
+CI runs the integration test suite against the rqlite image pinned in `docker-compose.test.yaml`.
+`bun run test:integration` starts its own containers on free local ports and removes only those
+containers afterwards, so it needs Docker but no running rqlite. `bun run capture:fixtures` records
+the unit tests' response fixtures from the same image.
 
 The package is ESM-only. CommonJS code on Node.js loads it with `require()` from Node.js 20.19 or
 22.12 onward, where `require(esm)` works without a flag; on older Node.js versions, use `import()`.
