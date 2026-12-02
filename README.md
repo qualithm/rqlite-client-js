@@ -404,6 +404,37 @@ dropped connection) has an unknown outcome: it may have been applied. So is a `Q
 `outcomeUnknown` set. Don't blindly retry either: make the write idempotent (`INSERT OR IGNORE`, an
 upsert keyed on a unique value), or read back to check before resending.
 
+#### Timeouts, Cancellation and `destroy()`
+
+`timeoutMs` bounds each attempt, not the whole call: a read that times out moves to the next peer,
+so the worst case is `maxRetries + 1` timeouts plus backoff. A caller's `signal` and `destroy()`
+stop the call at once, with no retry and no further backoff. Each returns a `ConnectionError` whose
+`reason` says which:
+
+| `reason`      | `message`             | When                                                      |
+| ------------- | --------------------- | --------------------------------------------------------- |
+| `"timeout"`   | `request timed out`   | an attempt ran past `timeoutMs`; a read may have retried  |
+| `"aborted"`   | `request aborted`     | the caller's `signal` aborted; `cause` is `signal.reason` |
+| `"destroyed"` | `client is destroyed` | `destroy()` was called, before or during the call         |
+
+```ts
+const result = await client.query("SELECT 1", undefined, { signal: AbortSignal.timeout(2_000) })
+
+if (!result.ok && ConnectionError.isError(result.error)) {
+  switch (result.error.reason) {
+    case "aborted": // your own deadline or cancel: not a server problem
+    case "destroyed": // shutting down
+      break
+    case "timeout": // the server or network was slow
+    case undefined: // any other connection failure, e.g. a refused connection or an HTTP status
+      break
+  }
+}
+```
+
+A write stopped by any of the three may still have been applied, like any write that may have
+reached the server.
+
 ### Error Handling
 
 All operations return `Result<T, RqliteClientError>` — no exceptions are thrown in normal operation.
