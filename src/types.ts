@@ -58,8 +58,8 @@ export type RqliteConfig = {
    *
    * Combined with `host` to form the initial peer pool. Used when the primary host is
    * unreachable — the client will try each seed in order before giving up. Seeds are
-   * used for failover whether or not `clusterDiscovery` is on; discovery only replaces
-   * them with the peers `/nodes` reports.
+   * used for failover whether or not `clusterDiscovery` is on; discovery adds the peers
+   * `/nodes` reports ahead of them and keeps the seeds.
    *
    * With `tls: true`, a seed with an explicit `http://` scheme throws a `ConfigError` at
    * construction, and a discovered peer advertising `http://` is skipped and reported to
@@ -99,13 +99,31 @@ export type RqliteConfig = {
    * Enable cluster discovery via the `/nodes` endpoint.
    *
    * When `true` (default), after a successful request the client refreshes its peer
-   * list by calling `/nodes` in the background. On subsequent network failures the
-   * client rotates through all known peers rather than retrying a single host.
+   * list by calling `/nodes` in the background, and again every `discoveryRefreshMs`. On
+   * later network failures the client rotates through all known peers rather than retrying a
+   * single host.
    *
-   * Set to `false` when a load balancer or Kubernetes service handles node selection. Seeds in
-   * `hosts` are still tried on failover, so leave `hosts` empty to talk only to `host`.
+   * Behind a load balancer or Kubernetes Service, discovery sends failover to the node addresses
+   * rqlite advertises, which may be in other regions. Set it to `false` to keep every request on
+   * the Service, or use `peerFilter` to keep failover local. Seeds in `hosts` are still tried on
+   * failover, so leave `hosts` empty to talk only to `host`.
    */
   clusterDiscovery?: boolean
+  /**
+   * How often, in milliseconds, a client with `clusterDiscovery` re-reads `/nodes` to pick up
+   * nodes that joined or came back. A failed read is retried sooner, and a request that had to
+   * fail over triggers one at once. Defaults to `60_000`.
+   */
+  discoveryRefreshMs?: number
+  /**
+   * Filter and order the peers `/nodes` reports before they join the failover rotation, for
+   * example to keep failover within a region. It receives the reachable nodes' base URLs and
+   * returns the ones to use, in order. The primary `host` stays first and the `hosts` seeds stay
+   * last whatever it returns. An entry that isn't an absolute URL, or is `http` on a `tls` client,
+   * is dropped and reported to `logger` as `peer_filter_rejected`; a filter that throws leaves the
+   * discovered peers unfiltered (`peer_filter_failed`).
+   */
+  peerFilter?: (peers: string[]) => string[]
   /**
    * Custom `fetch` implementation to use for HTTP requests.
    *
