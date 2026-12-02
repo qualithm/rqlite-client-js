@@ -1,13 +1,23 @@
 {
+  "_source": {
+    "image": "rqlite/rqlite:10.6.6",
+    "handWritten": [
+      "nodes.threeNodes",
+      "errors.forbidden",
+      "errors.serviceUnavailable",
+      "errors.leaderRedirect"
+    ]
+  },
   "execute": {
     "createTable": {
       "status": 200,
       "body": {
         "results": [
           {
-            "time": 0.000452
+            "time": 0.000172167
           }
-        ]
+        ],
+        "time": 0.001149542
       }
     },
     "insertRow": {
@@ -17,9 +27,10 @@
           {
             "last_insert_id": 1,
             "rows_affected": 1,
-            "time": 0.000312
+            "time": 0.000039458
           }
-        ]
+        ],
+        "time": 0.000390792
       }
     },
     "insertBatch": {
@@ -29,14 +40,15 @@
           {
             "last_insert_id": 2,
             "rows_affected": 1,
-            "time": 0.000218
+            "time": 0.000029208
           },
           {
             "last_insert_id": 3,
             "rows_affected": 1,
-            "time": 0.000195
+            "time": 0.000011916
           }
-        ]
+        ],
+        "time": 0.000360709
       }
     },
     "sqlError": {
@@ -44,9 +56,17 @@
       "body": {
         "results": [
           {
-            "error": "near \"INVALID\": syntax error"
+            "error": "near \"INVALID\": syntax error",
+            "error_v2": {
+              "message": "near \"INVALID\": syntax error",
+              "sqlite": {
+                "code": 1,
+                "extended_code": 1
+              }
+            }
           }
-        ]
+        ],
+        "time": 0.000273958
       }
     }
   },
@@ -62,9 +82,10 @@
               [1, "Alice", "alice@example.com"],
               [2, "Bob", "bob@example.com"]
             ],
-            "time": 0.000127
+            "time": 0.000089959
           }
-        ]
+        ],
+        "time": 0.00009525
       }
     },
     "selectCount": {
@@ -74,10 +95,11 @@
           {
             "columns": ["COUNT(*)"],
             "types": ["integer"],
-            "values": [[5]],
-            "time": 0.000089
+            "values": [[3]],
+            "time": 0.000027708
           }
-        ]
+        ],
+        "time": 0.0000315
       }
     },
     "emptyResult": {
@@ -87,9 +109,10 @@
           {
             "columns": ["id", "name"],
             "types": ["integer", "text"],
-            "time": 0.000067
+            "time": 0.000025583
           }
-        ]
+        ],
+        "time": 0.000028875
       }
     }
   },
@@ -98,25 +121,20 @@
       "status": 200,
       "body": {
         "build": {
-          "branch": "master",
-          "build_time": "2024-01-15T10:00:00Z",
-          "commit": "abc123def456",
-          "version": "v8.36.5"
+          "build_time": "2026-10-28T12:41:24Z",
+          "commit": "ce2152610ad76b7371e459931c7663e0176092d2",
+          "compiler_command": "musl-gcc",
+          "compiler_toolchain": "gc",
+          "version": "v10.6.6"
         },
         "http": {
-          "addr": "0.0.0.0:4001",
-          "auth": "disabled",
-          "redirect": ""
+          "auth": "disabled"
         },
         "store": {
-          "dir": "/rqlite/file/data",
           "raft": {
-            "applied_index": 42,
-            "commit_index": 42,
-            "fsm_index": 42,
-            "last_log_index": 42,
-            "last_log_term": 1,
-            "state": "Leader"
+            "state": "Leader",
+            "applied_index": 6,
+            "commit_index": 6
           }
         }
       }
@@ -128,11 +146,14 @@
       "body": {
         "1": {
           "id": "1",
-          "api_addr": "http://localhost:4001",
-          "addr": "localhost:4002",
-          "leader": true,
+          "api_addr": "http://9452ab730dee:4001",
+          "addr": "9452ab730dee:4002",
+          "version": "v10.6.6",
+          "voter": true,
           "reachable": true,
-          "time": 0.0
+          "leader": true,
+          "time": 0.000018375,
+          "time_s": "18.375µs"
         }
       }
     },
@@ -145,7 +166,7 @@
           "addr": "localhost:4002",
           "leader": true,
           "reachable": true,
-          "time": 0.0
+          "time": 0
         },
         "2": {
           "id": "2",
@@ -169,7 +190,7 @@
   "errors": {
     "unauthorized": {
       "status": 401,
-      "body": "unauthorized"
+      "body": ""
     },
     "forbidden": {
       "status": 403,

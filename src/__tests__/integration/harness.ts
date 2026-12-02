@@ -1,8 +1,9 @@
 /**
  * Integration test harness for rqlite.
  *
- * Starts an rqlite container in a compose project of its own, on a host port Docker picks, so a
- * run never collides with another rqlite on this machine or tears down a container started by hand.
+ * Starts the rqlite containers in a compose project of their own, on host ports Docker picks, so a
+ * run never collides with another rqlite on this machine or tears down a container started by hand:
+ * `rqlite` with auth off, and `rqlite-auth` with the users in `auth.json`.
  *
  * Requires Docker to be running.
  */
@@ -16,6 +17,10 @@ const HEALTH_CHECK_INTERVAL = 500
 const HEALTH_CHECK_TIMEOUT = 30_000
 
 let host: string | undefined
+let authHost: string | undefined
+
+/** The user `auth.json` grants every permission on `rqlite-auth`. */
+export const AUTH_USER = { username: "admin", password: "integration-test-only" }
 
 function compose(...args: string[]): string {
   return execFileSync("docker", ["compose", "-p", PROJECT, "-f", COMPOSE_FILE, ...args], {
@@ -24,15 +29,20 @@ function compose(...args: string[]): string {
   })
 }
 
+function publishedPort(service: string): string {
+  return compose("port", service, "4001").trim().split("\n")[0]
+}
+
 /**
- * Starts this run's rqlite container and finds the host port Docker published it on.
+ * Starts this run's rqlite containers and finds the host ports Docker published them on.
  *
- * @throws {Error} when the container doesn't start or its port can't be read
+ * @throws {Error} when a container doesn't start or its port can't be read
  */
 export function startRqlite(): void {
   try {
     compose("up", "-d", "--wait")
-    host = compose("port", "rqlite", "4001").trim().split("\n")[0]
+    host = publishedPort("rqlite")
+    authHost = publishedPort("rqlite-auth")
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     throw new Error(`failed to start rqlite container: ${message}`, {
@@ -41,7 +51,7 @@ export function startRqlite(): void {
   }
 }
 
-/** Stops and removes this run's rqlite container and its volumes, and nothing else. */
+/** Stops and removes this run's rqlite containers and their volumes, and nothing else. */
 export function stopRqlite(): void {
   compose("down", "-v")
 }
@@ -80,4 +90,17 @@ export function getRqliteHost(): string {
     throw new Error("rqlite has not been started")
   }
   return host
+}
+
+/**
+ * The auth-enabled rqlite host address for test clients.
+ *
+ * @returns `host:port` of this run's `rqlite-auth` container
+ * @throws {Error} before `startRqlite` has run
+ */
+export function getRqliteAuthHost(): string {
+  if (authHost === undefined) {
+    throw new Error("rqlite has not been started")
+  }
+  return authHost
 }
