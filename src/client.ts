@@ -72,6 +72,12 @@ const ERROR_BODY_BYTES = 256
 
 /** Default maximum number of leader redirect attempts. */
 const DEFAULT_MAX_REDIRECTS = 5
+/** How often a long-lived client re-reads `/nodes`, unless the config says otherwise. */
+const DEFAULT_DISCOVERY_REFRESH_MS = 60_000
+/** The first wait before retrying a failed `/nodes` call; it doubles up to the refresh interval. */
+const FAILED_DISCOVERY_BASE_MS = 1_000
+/** The least time between two failover-triggered `/nodes` calls. */
+const FAILOVER_DISCOVERY_GAP_MS = 1_000
 
 /** Default base delay in milliseconds for exponential backoff. */
 const DEFAULT_RETRY_BASE_DELAY = 100
@@ -102,8 +108,18 @@ export class RqliteClient {
   private readonly parse: JsonParser | undefined
   /** Ordered list of known peer base URLs. The primary host is always first. */
   private peers: string[]
+  /** The configured host and seeds, in order; kept in the peer list through every discovery. */
+  private readonly seeds: string[]
   private _destroyed = false
-  private _peersDiscovered = false
+  /** Whether a `/nodes` call is running; at most one runs at a time. */
+  private discoveryInFlight = false
+  /** When the last `/nodes` call started, in epoch milliseconds; 0 before the first. */
+  private lastDiscoveryAt = 0
+  /** When the next scheduled `/nodes` call is due, in epoch milliseconds. */
+  private nextDiscoveryAt = 0
+  /** Discovery failures in a row, for backoff. */
+  private discoveryFailures = 0
+  private readonly discoveryRefreshMs: number
   /** Last header resolved from `authProvider`; discarded when the server rejects it. */
   private cachedAuthHeader: string | undefined
   private refreshInFlight: Promise<string> | undefined
@@ -128,6 +144,8 @@ export class RqliteClient {
     this.logger = config.logger ?? NOOP_LOGGER
     this.parse = config.bigints === true ? parseLosslessJson : undefined
     this.peers = buildPeerList(scheme, config.host, config.hosts, this.allowedSchemes)
+    this.seeds = [...this.peers]
+    this.discoveryRefreshMs = config.discoveryRefreshMs ?? DEFAULT_DISCOVERY_REFRESH_MS
   }
 
   /** Whether this client has been destroyed. */
@@ -542,12 +560,43 @@ export class RqliteClient {
   }
 
   /**
-   * Refresh the peer list from the `/nodes` endpoint in the background.
-   * Failures are silently ignored — discovery is best-effort.
+   * Start a background `/nodes` refresh from the node that just answered, when one is due: on the
+   * first success, every `discoveryRefreshMs` after that, sooner after a failed refresh (with
+   * backoff), and right after a request had to fail over to another peer. Following a leader
+   * redirect is not a failover.
+   * @param baseUrl the node that just answered
+   * @param failedOver whether the request had to move past the primary to another peer
    */
-  private refreshPeers(baseUrl: string): void {
+  private maybeDiscover(baseUrl: string, failedOver: boolean): void {
+    if (!this.clusterDiscovery || this.discoveryInFlight || this._destroyed) {
+      return
+    }
+    const now = Date.now()
+    const due =
+      now >= this.nextDiscoveryAt ||
+      (failedOver && now - this.lastDiscoveryAt >= FAILOVER_DISCOVERY_GAP_MS)
+    if (!due) {
+      return
+    }
+    this.discoveryInFlight = true
+    this.lastDiscoveryAt = now
     // Discovery is best effort: any failure keeps the current peer list.
-    this.discoverPeers(baseUrl).catch(() => undefined)
+    this.discoverPeers(baseUrl)
+      .catch(() => false)
+      .then((adopted) => {
+        if (adopted) {
+          this.discoveryFailures = 0
+          this.nextDiscoveryAt = Date.now() + this.discoveryRefreshMs
+        } else {
+          this.discoveryFailures++
+          const backoff = FAILED_DISCOVERY_BASE_MS * 2 ** (this.discoveryFailures - 1)
+          this.nextDiscoveryAt = Date.now() + Math.min(backoff, this.discoveryRefreshMs)
+        }
+      })
+      .finally(() => {
+        this.discoveryInFlight = false
+      })
+      .catch(() => undefined)
   }
 
   /**
@@ -555,7 +604,7 @@ export class RqliteClient {
    * through the auth provider, like any request, and a 401 re-authenticates once.
    * @param baseUrl the node that just answered a request
    */
-  private async discoverPeers(baseUrl: string): Promise<void> {
+  private async discoverPeers(baseUrl: string): Promise<boolean> {
     const url = buildUrl(baseUrl, "/nodes")
     const provider = this.authProvider
     let auth = provider === undefined ? this.staticAuthHeader : await this.authorization(provider)
@@ -584,13 +633,10 @@ export class RqliteClient {
         }
         if (!response.ok) {
           await discard(response)
-          return
+          return false
         }
         const read = await readJson(response, this.maxResponseBytes, this.parse)
-        if (read.ok) {
-          this.adoptPeers(read.value)
-        }
-        return
+        return read.ok && this.adoptPeers(read.value)
       }
     } finally {
       clearTimeout(timeoutId)
@@ -599,13 +645,15 @@ export class RqliteClient {
   }
 
   /**
-   * Replace the peer list with the reachable nodes in a `/nodes` body, keeping the primary first.
-   * @param body the parsed `/nodes` body; a malformed one leaves the peers as they are
+   * Set the peer list to the primary, then the reachable nodes in a `/nodes` body (ordered by
+   * `peerFilter` when set), then any configured seeds not already listed.
+   * @param body the parsed `/nodes` body
+   * @returns false when the body is malformed, which leaves the peers as they are
    */
-  private adoptPeers(body: unknown): void {
+  private adoptPeers(body: unknown): boolean {
     const nodes = parseNodesResponse(body)
     if (nodes === undefined) {
-      return
+      return false
     }
     const scheme = this.config.tls === true ? "https" : "http"
     const candidates = nodes
@@ -618,11 +666,55 @@ export class RqliteClient {
     if (skipped.length > 0) {
       this.logger.warn("peer_skipped_insecure_scheme", { peers: skipped })
     }
-    if (discovered.length > 0) {
-      const primary = this.baseUrl
-      const rest = discovered.filter((u) => u !== primary)
-      this.peers = [primary, ...rest]
+    const ordered = this.filterPeers(discovered)
+    const primary = this.baseUrl
+    const merged = [primary]
+    for (const url of [...ordered, ...this.seeds]) {
+      if (!merged.includes(url)) {
+        merged.push(url)
+      }
     }
+    this.peers = merged
+    return true
+  }
+
+  /**
+   * Apply `peerFilter` to discovered peers, keeping only entries that parse as a base URL the
+   * client allows (so a filter can't add a plaintext peer to a tls client). A filter that throws
+   * leaves the discovered peers as they were.
+   * @param discovered the reachable, allowed peers `/nodes` reported
+   * @returns the peers to rotate through after the primary, in order
+   */
+  private filterPeers(discovered: string[]): string[] {
+    const filter = this.config.peerFilter
+    if (filter === undefined) {
+      return discovered
+    }
+    let returned: unknown
+    try {
+      returned = filter([...discovered])
+    } catch (error) {
+      this.logger.warn("peer_filter_failed", { error })
+      return discovered
+    }
+    if (!Array.isArray(returned)) {
+      this.logger.warn("peer_filter_failed", { error: "peerFilter did not return an array" })
+      return discovered
+    }
+    const kept: string[] = []
+    const rejected: unknown[] = []
+    for (const peer of returned) {
+      const url = typeof peer === "string" ? parseBaseUrl(peer) : undefined
+      if (url !== undefined && hasAllowedScheme(url, this.allowedSchemes)) {
+        kept.push(url)
+      } else {
+        rejected.push(peer)
+      }
+    }
+    if (rejected.length > 0) {
+      this.logger.warn("peer_filter_rejected", { peers: rejected })
+    }
+    return kept
   }
 
   /**
@@ -799,13 +891,10 @@ export class RqliteClient {
 
         const result = await handleResponse<T>(response, url, this.maxResponseBytes, this.parse)
 
-        // On success, trigger background peer discovery (once only).
+        // On success, refresh the peer list in the background when it's due.
         if (result.ok) {
           redirectUrl = undefined
-          if (this.clusterDiscovery && !this._peersDiscovered) {
-            this._peersDiscovered = true
-            this.refreshPeers(baseUrl)
-          }
+          this.maybeDiscover(baseUrl, peerIndex > 0)
         }
 
         return result
@@ -1089,7 +1178,11 @@ function validateConfig(config: RqliteConfig): void {
   for (const [i, seed] of (config.hosts ?? []).entries()) {
     hostPortOf(seed, `hosts[${String(i)}]`)
   }
-  const positive = { timeoutMs: config.timeoutMs, maxResponseBytes: config.maxResponseBytes }
+  const positive = {
+    timeoutMs: config.timeoutMs,
+    maxResponseBytes: config.maxResponseBytes,
+    discoveryRefreshMs: config.discoveryRefreshMs
+  }
   for (const [field, value] of Object.entries(positive)) {
     if (value !== undefined && !(Number.isFinite(value) && value > 0)) {
       throw new ConfigError(`${field} must be a positive finite number, got ${String(value)}`)
@@ -1104,6 +1197,24 @@ function validateConfig(config: RqliteConfig): void {
     if (value !== undefined && !(Number.isInteger(value) && value >= 0)) {
       throw new ConfigError(`${field} must be a whole number of 0 or more, got ${String(value)}`)
     }
+  }
+}
+
+/**
+ * The base URL (`scheme://host:port`) of an absolute http or https URL, or undefined when it isn't
+ * one.
+ * @param value the candidate
+ * @returns the normalised base URL
+ */
+function parseBaseUrl(value: string): string | undefined {
+  try {
+    const url = new URL(value)
+    if ((url.protocol !== "http:" && url.protocol !== "https:") || url.host === "") {
+      return undefined
+    }
+    return `${url.protocol}//${url.host}`
+  } catch {
+    return undefined
   }
 }
 

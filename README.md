@@ -103,6 +103,8 @@ const client = createRqliteClient({
   retryBaseDelayMs: 100, // backoff base delay
   hosts: ["localhost:4003", "localhost:4005"], // additional seed nodes
   clusterDiscovery: true, // discover peers via /nodes after first success
+  discoveryRefreshMs: 60_000, // re-read /nodes this often
+  peerFilter: (peers) => peers.filter(isLocal), // keep failover in this region
   fetch: customFetch, // custom fetch for mTLS (see examples/mtls.ts)
   logger: { warn: (event, fields) => log.warn(fields, event) }, // receives client log events
   bigints: false, // decode integers beyond 2^53 as bigint
@@ -113,9 +115,17 @@ const client = createRqliteClient({
 `host` and each entry in `hosts` are `host:port` (`localhost:4001`, `10.0.0.5:4001`, `[::1]:4001`);
 the port is required. `host` may carry a scheme only if it matches `tls` (`https://…` with
 `tls: true`, `http://…` without), and the client strips it. The constructor checks the config and
-throws a `ConfigError` naming the field for a malformed host, a `timeoutMs` or `maxResponseBytes`
-that isn't a positive number, or a `maxRetries`, `maxRedirects` or `retryBaseDelayMs` that isn't a
-whole number of 0 or more.
+throws a `ConfigError` naming the field for a malformed host, a `timeoutMs`, `maxResponseBytes` or
+`discoveryRefreshMs` that isn't a positive number, or a `maxRetries`, `maxRedirects` or
+`retryBaseDelayMs` that isn't a whole number of 0 or more.
+
+With `clusterDiscovery` on, the client reads `/nodes` after its first successful request and again
+every `discoveryRefreshMs`, so nodes that join or recover enter the rotation. A failed read is
+retried with backoff, and a request that had to fail over triggers a read at once. The peer list is
+`host`, then the reachable nodes `/nodes` reports (filtered and ordered by `peerFilter`, if set),
+then the `hosts` seeds. Behind a load balancer or Kubernetes Service, discovery sends failover to
+the node addresses rqlite advertises, which may be in other regions: set `clusterDiscovery: false`
+to stay on the Service, or pass a `peerFilter`.
 
 Seeds in `hosts` are tried on failover whether or not `clusterDiscovery` is on. With `tls: true`,
 every peer must be `https`: a seed written as `http://…` throws a `ConfigError` when the client is
