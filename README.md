@@ -103,6 +103,8 @@ const client = createRqliteClient({
   retryBaseDelayMs: 100, // backoff base delay
   hosts: ["localhost:4003", "localhost:4005"], // additional seed nodes
   clusterDiscovery: true, // discover peers via /nodes after first success
+  discoveryRefreshMs: 60_000, // re-read /nodes this often
+  peerFilter: (peers) => peers.filter(isLocal), // keep failover in this region
   fetch: customFetch, // custom fetch for mTLS (see examples/mtls.ts)
   logger: { warn: (event, fields) => log.warn(fields, event) }, // receives client log events
   bigints: false, // decode integers beyond 2^53 as bigint
@@ -113,9 +115,17 @@ const client = createRqliteClient({
 `host` and each entry in `hosts` are `host:port` (`localhost:4001`, `10.0.0.5:4001`, `[::1]:4001`);
 the port is required. `host` may carry a scheme only if it matches `tls` (`https://…` with
 `tls: true`, `http://…` without), and the client strips it. The constructor checks the config and
-throws a `ConfigError` naming the field for a malformed host, a `timeoutMs` or `maxResponseBytes`
-that isn't a positive number, or a `maxRetries`, `maxRedirects` or `retryBaseDelayMs` that isn't a
-whole number of 0 or more.
+throws a `ConfigError` naming the field for a malformed host, a `timeoutMs`, `maxResponseBytes` or
+`discoveryRefreshMs` that isn't a positive number, or a `maxRetries`, `maxRedirects` or
+`retryBaseDelayMs` that isn't a whole number of 0 or more.
+
+With `clusterDiscovery` on, the client reads `/nodes` after its first successful request and again
+every `discoveryRefreshMs`, so nodes that join or recover enter the rotation. A failed read is
+retried with backoff, and a request that had to fail over triggers a read at once. The peer list is
+`host`, then the reachable nodes `/nodes` reports (filtered and ordered by `peerFilter`, if set),
+then the `hosts` seeds. Behind a load balancer or Kubernetes Service, discovery sends failover to
+the node addresses rqlite advertises, which may be in other regions: set `clusterDiscovery: false`
+to stay on the Service, or pass a `peerFilter`.
 
 Seeds in `hosts` are tried on failover whether or not `clusterDiscovery` is on. With `tls: true`,
 every peer must be `https`: a seed written as `http://…` throws a `ConfigError` when the client is
@@ -188,18 +198,56 @@ if (insert.ok) {
 }
 
 // Batch execute: each statement is a string, [sql, ...params], [sql, { name: value }]
-// or { sql, params }
-const batch = await client.executeBatch([
-  ["INSERT INTO foo(name) VALUES(?)", "one"],
-  ["INSERT INTO foo(name) VALUES(:name)", { name: "two" }],
-  { sql: "INSERT INTO foo(name) VALUES(?)", params: ["three"] }
-])
+// or { sql, params }. With transaction: true a failure applies none of them.
+const batch = await client.executeBatch(
+  [
+    ["INSERT INTO foo(name) VALUES(?)", "one"],
+    ["INSERT INTO foo(name) VALUES(:name)", { name: "two" }],
+    { sql: "INSERT INTO foo(name) VALUES(?)", params: ["three"] }
+  ],
+  { transaction: true }
+)
 
 // Queue mode — returns immediately, write applied asynchronously
 await client.execute("INSERT INTO foo(name) VALUES(?)", ["queued"], { queue: true })
 
 // Wait mode — block until the queue flushes this write; success doesn't mean the write succeeded
 await client.execute("INSERT INTO foo(name) VALUES(?)", ["waited"], { queue: true, wait: true })
+```
+
+#### Partial Batches
+
+Without `transaction: true`, rqlite runs every statement in a batch and applies each one that
+succeeds. When any fails, the batch returns a `BatchError`, a `QueryError` with `failedIndex`, one
+outcome per statement in `results`, and `transaction`. Retry only the statements that failed:
+resending the whole batch applies the others twice. With `transaction: true` nothing is applied, and
+`results` marks the other statements as rolled back or not run.
+
+```ts
+import { BatchError } from "@qualithm/rqlite-client"
+
+const result = await client.executeBatch(statements)
+if (!result.ok) {
+  const { error } = result
+  if (error instanceof BatchError && !error.transaction) {
+    const failed = statements.filter((_, i) => error.results[i]?.ok === false)
+  }
+}
+```
+
+#### RETURNING
+
+A write with a `RETURNING` clause comes back with its rows on `rows`, and `rowsAffected` counts them
+(rqlite reports rows, not a count, for these). `executeBatch()` and `requestBatch()` do the same per
+statement.
+
+```ts
+const claim = await client.execute("UPDATE job SET owner = ? WHERE owner IS NULL RETURNING id", [
+  "worker-1"
+])
+if (claim.ok && claim.value.rowsAffected > 0) {
+  console.log(claim.value.rows?.values) // [[42]]
+}
 ```
 
 #### Large Integers
@@ -404,6 +452,37 @@ dropped connection) has an unknown outcome: it may have been applied. So is a `Q
 `outcomeUnknown` set. Don't blindly retry either: make the write idempotent (`INSERT OR IGNORE`, an
 upsert keyed on a unique value), or read back to check before resending.
 
+#### Timeouts, Cancellation and `destroy()`
+
+`timeoutMs` bounds each attempt, not the whole call: a read that times out moves to the next peer,
+so the worst case is `maxRetries + 1` timeouts plus backoff. A caller's `signal` and `destroy()`
+stop the call at once, with no retry and no further backoff. Each returns a `ConnectionError` whose
+`reason` says which:
+
+| `reason`      | `message`             | When                                                      |
+| ------------- | --------------------- | --------------------------------------------------------- |
+| `"timeout"`   | `request timed out`   | an attempt ran past `timeoutMs`; a read may have retried  |
+| `"aborted"`   | `request aborted`     | the caller's `signal` aborted; `cause` is `signal.reason` |
+| `"destroyed"` | `client is destroyed` | `destroy()` was called, before or during the call         |
+
+```ts
+const result = await client.query("SELECT 1", undefined, { signal: AbortSignal.timeout(2_000) })
+
+if (!result.ok && ConnectionError.isError(result.error)) {
+  switch (result.error.reason) {
+    case "aborted": // your own deadline or cancel: not a server problem
+    case "destroyed": // shutting down
+      break
+    case "timeout": // the server or network was slow
+    case undefined: // any other connection failure, e.g. a refused connection or an HTTP status
+      break
+  }
+}
+```
+
+A write stopped by any of the three may still have been applied, like any write that may have
+reached the server.
+
 ### Error Handling
 
 All operations return `Result<T, RqliteClientError>` — no exceptions are thrown in normal operation.
@@ -435,22 +514,35 @@ if (!result.ok) {
 ### Testing with the Mock Client
 
 `@qualithm/rqlite-client/testing` provides a mock client that records calls and returns results you
-set, plus frozen `testFixtures`. Each call returns a fresh copy, so one test's mutation never
-reaches another.
+set or script, plus frozen `testFixtures`. Each call returns a fresh copy, so one test's mutation
+never reaches another.
+
+Type the code under test with `RqliteClientLike`, which both `RqliteClient` and the mock satisfy,
+instead of casting a hand-built fake to `RqliteClient`. The mock has every public client method and
+records each call with its options.
 
 ```ts
-import { ConnectionError, err } from "@qualithm/rqlite-client"
+import { ConnectionError, err, ok, type RqliteClientLike } from "@qualithm/rqlite-client"
 import { createMockClient, testFixtures } from "@qualithm/rqlite-client/testing"
+
+async function loadUser(db: RqliteClientLike, id: number) {
+  return db.query("SELECT * FROM users WHERE id = ?", [id], { level: "strong" })
+}
 
 const mock = createMockClient()
 mock.setQueryResult(testFixtures.queryResult)
 
-const result = await mock.client.query("SELECT * FROM users WHERE id = ?", [1])
-// result.ok → true; mock.calls → [{ method: "query", sql: "SELECT …", params: [1] }]
+const result = await loadUser(mock.client, 1)
+// result.ok → true
+// mock.calls → [{ method: "query", sql: "SELECT …", params: [1], options: { level: "strong" } }]
 
+// Script a sequence: n counts this method's calls from 1.
+mock.on("query", (_call, n) =>
+  n <= 2 ? err(new ConnectionError("down")) : ok(testFixtures.queryResult)
+)
+
+// Or fail every method until clearError().
 mock.setError(err(new ConnectionError("down")))
-const failed = await mock.client.execute("INSERT INTO users(name) VALUES(?)", ["Bob"])
-// failed.ok → false
 ```
 
 ## API Reference

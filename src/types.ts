@@ -2,7 +2,9 @@
  * Core type definitions for the rqlite client.
  */
 
+import type { RqliteClientError } from "./errors.js"
 import type { SqlReal } from "./real.js"
+import type { Result } from "./result.js"
 
 // =============================================================================
 // Consistency & Freshness
@@ -58,8 +60,8 @@ export type RqliteConfig = {
    *
    * Combined with `host` to form the initial peer pool. Used when the primary host is
    * unreachable — the client will try each seed in order before giving up. Seeds are
-   * used for failover whether or not `clusterDiscovery` is on; discovery only replaces
-   * them with the peers `/nodes` reports.
+   * used for failover whether or not `clusterDiscovery` is on; discovery adds the peers
+   * `/nodes` reports ahead of them and keeps the seeds.
    *
    * With `tls: true`, a seed with an explicit `http://` scheme throws a `ConfigError` at
    * construction, and a discovered peer advertising `http://` is skipped and reported to
@@ -99,13 +101,31 @@ export type RqliteConfig = {
    * Enable cluster discovery via the `/nodes` endpoint.
    *
    * When `true` (default), after a successful request the client refreshes its peer
-   * list by calling `/nodes` in the background. On subsequent network failures the
-   * client rotates through all known peers rather than retrying a single host.
+   * list by calling `/nodes` in the background, and again every `discoveryRefreshMs`. On
+   * later network failures the client rotates through all known peers rather than retrying a
+   * single host.
    *
-   * Set to `false` when a load balancer or Kubernetes service handles node selection. Seeds in
-   * `hosts` are still tried on failover, so leave `hosts` empty to talk only to `host`.
+   * Behind a load balancer or Kubernetes Service, discovery sends failover to the node addresses
+   * rqlite advertises, which may be in other regions. Set it to `false` to keep every request on
+   * the Service, or use `peerFilter` to keep failover local. Seeds in `hosts` are still tried on
+   * failover, so leave `hosts` empty to talk only to `host`.
    */
   clusterDiscovery?: boolean
+  /**
+   * How often, in milliseconds, a client with `clusterDiscovery` re-reads `/nodes` to pick up
+   * nodes that joined or came back. A failed read is retried sooner, and a request that had to
+   * fail over triggers one at once. Defaults to `60_000`.
+   */
+  discoveryRefreshMs?: number
+  /**
+   * Filter and order the peers `/nodes` reports before they join the failover rotation, for
+   * example to keep failover within a region. It receives the reachable nodes' base URLs and
+   * returns the ones to use, in order. The primary `host` stays first and the `hosts` seeds stay
+   * last whatever it returns. An entry that isn't an absolute URL, or is `http` on a `tls` client,
+   * is dropped and reported to `logger` as `peer_filter_rejected`; a filter that throws leaves the
+   * discovered peers unfiltered (`peer_filter_failed`).
+   */
+  peerFilter?: (peers: string[]) => string[]
   /**
    * Custom `fetch` implementation to use for HTTP requests.
    *
@@ -240,7 +260,11 @@ export type ReadOptions = {
 
 /** Options for execute (write) operations. */
 export type ExecuteOptions = CallOptions & {
-  /** Wrap all statements in a transaction. */
+  /**
+   * Wrap all statements in a transaction, so a failure applies none of them. Without it, rqlite
+   * applies every statement that succeeds, and a failure returns a `BatchError` listing each
+   * statement's outcome.
+   */
   transaction?: boolean
   /** Queue the write on the leader (returns immediately). */
   queue?: boolean
@@ -270,7 +294,11 @@ export type QueryOptions = CallOptions &
 /** Options for unified request (mixed read/write) operations. */
 export type RequestBatchOptions = CallOptions &
   ReadOptions & {
-    /** Wrap all statements in a transaction. */
+    /**
+     * Wrap all statements in a transaction, so a failure applies none of them. Without it, rqlite
+     * applies every statement that succeeds, and a failure returns a `BatchError` listing each
+     * statement's outcome.
+     */
     transaction?: boolean
   }
 
@@ -322,10 +350,25 @@ export type ExecuteResult = {
    * is beyond `Number`'s safe range.
    */
   lastInsertId: number | bigint
-  /** Number of rows affected by the operation. */
+  /**
+   * Number of rows affected by the operation. For a statement with `RETURNING`, which rqlite
+   * answers with rows instead of a count, it's the number of rows returned.
+   */
   rowsAffected: number
   /** Server-reported execution time in seconds; `undefined` unless the client sets `timings`. */
   time?: number
+  /** The rows a `RETURNING` clause produced; `undefined` for a statement without one. */
+  rows?: ReturnedRows
+}
+
+/** Rows a write returned through `RETURNING`. */
+export type ReturnedRows = {
+  /** Column names. */
+  columns: string[]
+  /** Column types as reported by SQLite. */
+  types: string[]
+  /** Row data as arrays of values (one per row). */
+  values: SqlValue[][]
 }
 
 // =============================================================================
@@ -386,4 +429,89 @@ export type ReadyResult = {
   ready: boolean
   /** Whether the node is the leader. */
   isLeader: boolean
+}
+
+// =============================================================================
+// Client Shape
+// =============================================================================
+
+/** Options for {@link RqliteClientLike.ready}. */
+export type ReadyOptions = {
+  /** Report ready even when the node has no leader. */
+  noleader?: boolean
+  /** Abort signal to cancel the request. */
+  signal?: AbortSignal
+}
+
+/** Options for {@link RqliteClientLike.nodes}. */
+export type NodesOptions = {
+  /** Include non-voting (read-only) nodes. */
+  nonvoters?: boolean
+  /** Abort signal to cancel the request. */
+  signal?: AbortSignal
+}
+
+/**
+ * Every public member of `RqliteClient`. Type a dependency with it to accept the real client or
+ * the mock from `@qualithm/rqlite-client/testing`.
+ */
+export type RqliteClientLike = {
+  /** Whether the client has been destroyed. */
+  readonly destroyed: boolean
+  /** Abort in-flight requests and fail later ones. */
+  destroy: () => void
+  /** Send a GET to a node path and parse the JSON response. */
+  get: <T>(
+    path: string,
+    params?: Record<string, string>,
+    signal?: AbortSignal
+  ) => Promise<Result<T, RqliteClientError>>
+  /** Send a POST to a node path and parse the JSON response. */
+  post: <T>(
+    path: string,
+    body: unknown,
+    params?: Record<string, string>,
+    signal?: AbortSignal
+  ) => Promise<Result<T, RqliteClientError>>
+  /** Execute one write statement. */
+  execute: (
+    sql: string,
+    params?: SqlParam[],
+    options?: ExecuteOptions
+  ) => Promise<Result<ExecuteResult, RqliteClientError>>
+  /** Execute a batch of write statements. */
+  executeBatch: (
+    statements: Statement[],
+    options?: ExecuteOptions
+  ) => Promise<Result<ExecuteResult[], RqliteClientError>>
+  /** Run one read statement. */
+  query: (
+    sql: string,
+    params?: SqlParam[],
+    options?: QueryOptions
+  ) => Promise<Result<QueryResult, RqliteClientError>>
+  /** Run a batch of read statements. */
+  queryBatch: (
+    statements: Statement[],
+    options?: QueryOptions
+  ) => Promise<Result<QueryResult[], RqliteClientError>>
+  /** Page through a read with LIMIT and OFFSET; throws the error of a failed page. */
+  queryPaginated: (
+    sql: string,
+    params?: SqlParam[],
+    options?: PaginationOptions & QueryOptions
+  ) => AsyncGenerator<PageResult<QueryResult>, void, undefined>
+  /** Run a mixed batch of reads and writes. */
+  requestBatch: (
+    statements: Statement[],
+    options?: RequestBatchOptions
+  ) => Promise<Result<RequestResult[], RqliteClientError>>
+  /** Read the node's `/status`. */
+  status: () => Promise<Result<Record<string, unknown>, RqliteClientError>>
+  /** Read the node's rqlite version. */
+  serverVersion: () => Promise<Result<string | undefined, RqliteClientError>>
+  /** Check the node's `/readyz`. */
+  ready: (options?: ReadyOptions) => Promise<Result<ReadyResult, RqliteClientError>>
+  /** List the cluster's nodes. */
+  nodes: (options?: NodesOptions) => Promise<Result<ClusterNode[], RqliteClientError>>
 }

@@ -4,6 +4,7 @@
 
 import {
   AuthenticationError,
+  BatchError,
   ConfigError,
   ConnectionError,
   QueryError,
@@ -16,16 +17,19 @@ import type {
   ExecuteOptions,
   ExecuteResult,
   FetchFunction,
+  NodesOptions,
   PageResult,
   PaginationOptions,
   QueryOptions,
   QueryResult,
   ReadOptions,
+  ReadyOptions,
   ReadyResult,
   RequestBatchOptions,
   RequestResult,
   RqliteAuth,
   RqliteAuthProvider,
+  RqliteClientLike,
   RqliteConfig,
   RqliteLogger,
   SqlParam,
@@ -72,6 +76,12 @@ const ERROR_BODY_BYTES = 256
 
 /** Default maximum number of leader redirect attempts. */
 const DEFAULT_MAX_REDIRECTS = 5
+/** How often a long-lived client re-reads `/nodes`, unless the config says otherwise. */
+const DEFAULT_DISCOVERY_REFRESH_MS = 60_000
+/** The first wait before retrying a failed `/nodes` call; it doubles up to the refresh interval. */
+const FAILED_DISCOVERY_BASE_MS = 1_000
+/** The least time between two failover-triggered `/nodes` calls. */
+const FAILOVER_DISCOVERY_GAP_MS = 1_000
 
 /** Default base delay in milliseconds for exponential backoff. */
 const DEFAULT_RETRY_BASE_DELAY = 100
@@ -82,7 +92,7 @@ const NOOP_LOGGER: RqliteLogger = {
 }
 
 /** rqlite HTTP client with connection management and authentication. */
-export class RqliteClient {
+export class RqliteClient implements RqliteClientLike {
   private readonly baseUrl: string
   private readonly allowedSchemes: Set<string>
   private readonly staticAuthHeader: string | undefined
@@ -102,8 +112,18 @@ export class RqliteClient {
   private readonly parse: JsonParser | undefined
   /** Ordered list of known peer base URLs. The primary host is always first. */
   private peers: string[]
+  /** The configured host and seeds, in order; kept in the peer list through every discovery. */
+  private readonly seeds: string[]
   private _destroyed = false
-  private _peersDiscovered = false
+  /** Whether a `/nodes` call is running; at most one runs at a time. */
+  private discoveryInFlight = false
+  /** When the last `/nodes` call started, in epoch milliseconds; 0 before the first. */
+  private lastDiscoveryAt = 0
+  /** When the next scheduled `/nodes` call is due, in epoch milliseconds. */
+  private nextDiscoveryAt = 0
+  /** Discovery failures in a row, for backoff. */
+  private discoveryFailures = 0
+  private readonly discoveryRefreshMs: number
   /** Last header resolved from `authProvider`; discarded when the server rejects it. */
   private cachedAuthHeader: string | undefined
   private refreshInFlight: Promise<string> | undefined
@@ -128,6 +148,8 @@ export class RqliteClient {
     this.logger = config.logger ?? NOOP_LOGGER
     this.parse = config.bigints === true ? parseLosslessJson : undefined
     this.peers = buildPeerList(scheme, config.host, config.hosts, this.allowedSchemes)
+    this.seeds = [...this.peers]
+    this.discoveryRefreshMs = config.discoveryRefreshMs ?? DEFAULT_DISCOVERY_REFRESH_MS
   }
 
   /** Whether this client has been destroyed. */
@@ -254,7 +276,8 @@ export class RqliteClient {
     }
     return parseExecuteResponse(
       result.value,
-      options?.queue === true ? undefined : statements.length
+      options?.queue === true ? undefined : statements.length,
+      options?.transaction === true
     )
   }
 
@@ -316,7 +339,7 @@ export class RqliteClient {
     if (!result.ok) {
       return result
     }
-    return parseQueryResponse(result.value, statements.length)
+    return parseQueryResponse(result.value, statements.length, false)
   }
 
   /**
@@ -439,7 +462,7 @@ export class RqliteClient {
     if (!result.ok) {
       return result
     }
-    return parseRequestResponse(result.value, statements)
+    return parseRequestResponse(result.value, statements, options?.transaction === true)
   }
 
   /**
@@ -498,10 +521,7 @@ export class RqliteClient {
    * }
    * ```
    */
-  async ready(options?: {
-    noleader?: boolean
-    signal?: AbortSignal
-  }): Promise<Result<ReadyResult, RqliteClientError>> {
+  async ready(options?: ReadyOptions): Promise<Result<ReadyResult, RqliteClientError>> {
     const params: Record<string, string> = {}
     if (options?.noleader === true) {
       params.noleader = ""
@@ -525,10 +545,7 @@ export class RqliteClient {
    * }
    * ```
    */
-  async nodes(options?: {
-    nonvoters?: boolean
-    signal?: AbortSignal
-  }): Promise<Result<ClusterNode[], RqliteClientError>> {
+  async nodes(options?: NodesOptions): Promise<Result<ClusterNode[], RqliteClientError>> {
     const params: Record<string, string> = {}
     if (options?.nonvoters === true) {
       params.nonvoters = ""
@@ -542,12 +559,43 @@ export class RqliteClient {
   }
 
   /**
-   * Refresh the peer list from the `/nodes` endpoint in the background.
-   * Failures are silently ignored — discovery is best-effort.
+   * Start a background `/nodes` refresh from the node that just answered, when one is due: on the
+   * first success, every `discoveryRefreshMs` after that, sooner after a failed refresh (with
+   * backoff), and right after a request had to fail over to another peer. Following a leader
+   * redirect is not a failover.
+   * @param baseUrl the node that just answered
+   * @param failedOver whether the request had to move past the primary to another peer
    */
-  private refreshPeers(baseUrl: string): void {
+  private maybeDiscover(baseUrl: string, failedOver: boolean): void {
+    if (!this.clusterDiscovery || this.discoveryInFlight || this._destroyed) {
+      return
+    }
+    const now = Date.now()
+    const due =
+      now >= this.nextDiscoveryAt ||
+      (failedOver && now - this.lastDiscoveryAt >= FAILOVER_DISCOVERY_GAP_MS)
+    if (!due) {
+      return
+    }
+    this.discoveryInFlight = true
+    this.lastDiscoveryAt = now
     // Discovery is best effort: any failure keeps the current peer list.
-    this.discoverPeers(baseUrl).catch(() => undefined)
+    this.discoverPeers(baseUrl)
+      .catch(() => false)
+      .then((adopted) => {
+        if (adopted) {
+          this.discoveryFailures = 0
+          this.nextDiscoveryAt = Date.now() + this.discoveryRefreshMs
+        } else {
+          this.discoveryFailures++
+          const backoff = FAILED_DISCOVERY_BASE_MS * 2 ** (this.discoveryFailures - 1)
+          this.nextDiscoveryAt = Date.now() + Math.min(backoff, this.discoveryRefreshMs)
+        }
+      })
+      .finally(() => {
+        this.discoveryInFlight = false
+      })
+      .catch(() => undefined)
   }
 
   /**
@@ -555,7 +603,7 @@ export class RqliteClient {
    * through the auth provider, like any request, and a 401 re-authenticates once.
    * @param baseUrl the node that just answered a request
    */
-  private async discoverPeers(baseUrl: string): Promise<void> {
+  private async discoverPeers(baseUrl: string): Promise<boolean> {
     const url = buildUrl(baseUrl, "/nodes")
     const provider = this.authProvider
     let auth = provider === undefined ? this.staticAuthHeader : await this.authorization(provider)
@@ -584,13 +632,10 @@ export class RqliteClient {
         }
         if (!response.ok) {
           await discard(response)
-          return
+          return false
         }
         const read = await readJson(response, this.maxResponseBytes, this.parse)
-        if (read.ok) {
-          this.adoptPeers(read.value)
-        }
-        return
+        return read.ok && this.adoptPeers(read.value)
       }
     } finally {
       clearTimeout(timeoutId)
@@ -599,13 +644,15 @@ export class RqliteClient {
   }
 
   /**
-   * Replace the peer list with the reachable nodes in a `/nodes` body, keeping the primary first.
-   * @param body the parsed `/nodes` body; a malformed one leaves the peers as they are
+   * Set the peer list to the primary, then the reachable nodes in a `/nodes` body (ordered by
+   * `peerFilter` when set), then any configured seeds not already listed.
+   * @param body the parsed `/nodes` body
+   * @returns false when the body is malformed, which leaves the peers as they are
    */
-  private adoptPeers(body: unknown): void {
+  private adoptPeers(body: unknown): boolean {
     const nodes = parseNodesResponse(body)
     if (nodes === undefined) {
-      return
+      return false
     }
     const scheme = this.config.tls === true ? "https" : "http"
     const candidates = nodes
@@ -618,11 +665,55 @@ export class RqliteClient {
     if (skipped.length > 0) {
       this.logger.warn("peer_skipped_insecure_scheme", { peers: skipped })
     }
-    if (discovered.length > 0) {
-      const primary = this.baseUrl
-      const rest = discovered.filter((u) => u !== primary)
-      this.peers = [primary, ...rest]
+    const ordered = this.filterPeers(discovered)
+    const primary = this.baseUrl
+    const merged = [primary]
+    for (const url of [...ordered, ...this.seeds]) {
+      if (!merged.includes(url)) {
+        merged.push(url)
+      }
     }
+    this.peers = merged
+    return true
+  }
+
+  /**
+   * Apply `peerFilter` to discovered peers, keeping only entries that parse as a base URL the
+   * client allows (so a filter can't add a plaintext peer to a tls client). A filter that throws
+   * leaves the discovered peers as they were.
+   * @param discovered the reachable, allowed peers `/nodes` reported
+   * @returns the peers to rotate through after the primary, in order
+   */
+  private filterPeers(discovered: string[]): string[] {
+    const filter = this.config.peerFilter
+    if (filter === undefined) {
+      return discovered
+    }
+    let returned: unknown
+    try {
+      returned = filter([...discovered])
+    } catch (error) {
+      this.logger.warn("peer_filter_failed", { error })
+      return discovered
+    }
+    if (!Array.isArray(returned)) {
+      this.logger.warn("peer_filter_failed", { error: "peerFilter did not return an array" })
+      return discovered
+    }
+    const kept: string[] = []
+    const rejected: unknown[] = []
+    for (const peer of returned) {
+      const url = typeof peer === "string" ? parseBaseUrl(peer) : undefined
+      if (url !== undefined && hasAllowedScheme(url, this.allowedSchemes)) {
+        kept.push(url)
+      } else {
+        rejected.push(peer)
+      }
+    }
+    if (rejected.length > 0) {
+      this.logger.warn("peer_filter_rejected", { peers: rejected })
+    }
+    return kept
   }
 
   /**
@@ -799,13 +890,10 @@ export class RqliteClient {
 
         const result = await handleResponse<T>(response, url, this.maxResponseBytes, this.parse)
 
-        // On success, trigger background peer discovery (once only).
+        // On success, refresh the peer list in the background when it's due.
         if (result.ok) {
           redirectUrl = undefined
-          if (this.clusterDiscovery && !this._peersDiscovered) {
-            this._peersDiscovered = true
-            this.refreshPeers(baseUrl)
-          }
+          this.maybeDiscover(baseUrl, peerIndex > 0)
         }
 
         return result
@@ -1089,7 +1177,11 @@ function validateConfig(config: RqliteConfig): void {
   for (const [i, seed] of (config.hosts ?? []).entries()) {
     hostPortOf(seed, `hosts[${String(i)}]`)
   }
-  const positive = { timeoutMs: config.timeoutMs, maxResponseBytes: config.maxResponseBytes }
+  const positive = {
+    timeoutMs: config.timeoutMs,
+    maxResponseBytes: config.maxResponseBytes,
+    discoveryRefreshMs: config.discoveryRefreshMs
+  }
   for (const [field, value] of Object.entries(positive)) {
     if (value !== undefined && !(Number.isFinite(value) && value > 0)) {
       throw new ConfigError(`${field} must be a positive finite number, got ${String(value)}`)
@@ -1104,6 +1196,24 @@ function validateConfig(config: RqliteConfig): void {
     if (value !== undefined && !(Number.isInteger(value) && value >= 0)) {
       throw new ConfigError(`${field} must be a whole number of 0 or more, got ${String(value)}`)
     }
+  }
+}
+
+/**
+ * The base URL (`scheme://host:port`) of an absolute http or https URL, or undefined when it isn't
+ * one.
+ * @param value the candidate
+ * @returns the normalised base URL
+ */
+function parseBaseUrl(value: string): string | undefined {
+  try {
+    const url = new URL(value)
+    if ((url.protocol !== "http:" && url.protocol !== "https:") || url.host === "") {
+      return undefined
+    }
+    return `${url.protocol}//${url.host}`
+  } catch {
+    return undefined
   }
 }
 
@@ -1517,6 +1627,32 @@ type RqliteExecuteResultItem = RqliteItemError & {
   last_insert_id?: number | bigint
   rows_affected?: number
   time?: number
+  // A statement with RETURNING runs through rqlite's query path and comes back with rows instead.
+  columns?: string[]
+  types?: string[]
+  values?: SqlValue[][]
+}
+
+/**
+ * Map an execute result item, reading the rows a `RETURNING` clause produced when it has columns.
+ * @param item the result item
+ * @returns the result, whose count falls back to the number of returned rows
+ */
+function executeResult(item: RqliteExecuteResultItem): ExecuteResult {
+  if (!Array.isArray(item.columns)) {
+    return {
+      lastInsertId: item.last_insert_id ?? 0,
+      rowsAffected: item.rows_affected ?? 0,
+      time: item.time
+    }
+  }
+  const values = item.values ?? []
+  return {
+    lastInsertId: item.last_insert_id ?? 0,
+    rowsAffected: item.rows_affected ?? values.length,
+    time: item.time,
+    rows: { columns: item.columns, types: item.types ?? [], values }
+  }
 }
 
 /** Add `timings` to a request's query parameters when the client asks rqlite for timings. */
@@ -1570,26 +1706,60 @@ function waitTimeoutMs(requestTimeoutMs: number): number {
  */
 function parseExecuteResponse(
   raw: unknown,
-  expected: number | undefined
+  expected: number | undefined,
+  transaction: boolean
 ): Result<ExecuteResult[], ClientError> {
-  const items = resultItems<RqliteExecuteResultItem>(raw, "execute", expected, true)
+  const items = resultItems<RqliteExecuteResultItem>(raw, "execute", expected, true, transaction)
   if (!items.ok) {
     return items
   }
 
-  const results: ExecuteResult[] = []
-  for (const [statementIndex, item] of items.value.entries()) {
-    const failure = itemError(item, statementIndex)
-    if (failure !== undefined) {
-      return err(failure)
-    }
-    results.push({
-      lastInsertId: item.last_insert_id ?? 0,
-      rowsAffected: item.rows_affected ?? 0,
-      time: item.time
-    })
+  return settleBatch(
+    items.value.map((item, statementIndex) => {
+      const failure = itemError(item, statementIndex)
+      return failure === undefined ? ok(executeResult(item)) : err(failure)
+    }),
+    transaction,
+    expected
+  )
+}
+
+/**
+ * Return a batch's results when every statement succeeded, or a {@link BatchError} carrying each
+ * statement's outcome when any failed.
+ * @param outcomes one outcome per statement, in order
+ * @param transaction whether the batch ran in a transaction
+ * @returns the results, or the batch error
+ */
+function settleBatch<T>(
+  outcomes: Result<T, QueryError>[],
+  transaction: boolean,
+  expected = outcomes.length
+): Result<T[], ClientError> {
+  const failedIndex = outcomes.findIndex((outcome) => !outcome.ok)
+  if (failedIndex === -1) {
+    return ok(outcomes.map((outcome) => (outcome as { ok: true; value: T }).value))
   }
-  return ok(results)
+  const failure = (outcomes[failedIndex] as { ok: false; error: QueryError }).error
+  if (!transaction) {
+    return err(new BatchError(failure, failedIndex, outcomes, false))
+  }
+  // rqlite rolled the transaction back: nothing before the failure stuck, and nothing after ran.
+  const settled: Result<unknown, QueryError>[] = []
+  for (let i = 0; i < expected; i++) {
+    if (i === failedIndex) {
+      settled.push(err(failure))
+    } else if (i < failedIndex) {
+      settled.push(
+        err(new QueryError("rolled back with the failed transaction", { statementIndex: i }))
+      )
+    } else {
+      settled.push(
+        err(new QueryError("not run: the transaction failed earlier", { statementIndex: i }))
+      )
+    }
+  }
+  return err(new BatchError(failure, failedIndex, settled, true))
 }
 
 // =============================================================================
@@ -1655,26 +1825,31 @@ function readParams(
  * @param expected the number of statements sent
  * @returns the results, or the error rqlite or the response shape reported
  */
-function parseQueryResponse(raw: unknown, expected: number): Result<QueryResult[], ClientError> {
+function parseQueryResponse(
+  raw: unknown,
+  expected: number,
+  transaction: boolean
+): Result<QueryResult[], ClientError> {
   const items = resultItems<RqliteQueryResultItem>(raw, "query", expected, false)
   if (!items.ok) {
     return items
   }
 
-  const results: QueryResult[] = []
-  for (const [statementIndex, item] of items.value.entries()) {
-    const failure = itemError(item, statementIndex)
-    if (failure !== undefined) {
-      return err(failure)
-    }
-    results.push({
-      columns: item.columns ?? [],
-      types: item.types ?? [],
-      values: item.values ?? [],
-      time: item.time
-    })
-  }
-  return ok(results)
+  return settleBatch(
+    items.value.map((item, statementIndex): Result<QueryResult, QueryError> => {
+      const failure = itemError(item, statementIndex)
+      if (failure !== undefined) {
+        return err(failure)
+      }
+      return ok({
+        columns: item.columns ?? [],
+        types: item.types ?? [],
+        values: item.values ?? [],
+        time: item.time
+      })
+    }),
+    transaction
+  )
 }
 
 // =============================================================================
@@ -1750,42 +1925,41 @@ function isSelectStatement(sql: string): boolean {
 /** Parse the raw rqlite request response into typed results. */
 function parseRequestResponse(
   raw: unknown,
-  statements: Statement[]
+  statements: Statement[],
+  transaction: boolean
 ): Result<RequestResult[], ClientError> {
-  const items = resultItems<RqliteRequestResultItem>(raw, "request", statements.length, true)
+  const items = resultItems<RqliteRequestResultItem>(
+    raw,
+    "request",
+    statements.length,
+    true,
+    transaction
+  )
   if (!items.ok) {
     return items
   }
 
-  const results: RequestResult[] = []
-  for (let i = 0; i < items.value.length; i++) {
-    const item = items.value[i]
-    const failure = itemError(item, i)
-    if (failure !== undefined) {
-      return err(failure)
-    }
-
-    const sql = extractSql(statements[i])
-    const isQuery = sql !== undefined && isSelectStatement(sql)
-
-    if (isQuery) {
-      results.push({
-        type: "query",
-        columns: item.columns ?? [],
-        types: item.types ?? [],
-        values: item.values ?? [],
-        time: item.time
-      })
-    } else {
-      results.push({
-        type: "execute",
-        lastInsertId: item.last_insert_id ?? 0,
-        rowsAffected: item.rows_affected ?? 0,
-        time: item.time
-      })
-    }
-  }
-  return ok(results)
+  return settleBatch(
+    items.value.map((item, i): Result<RequestResult, QueryError> => {
+      const failure = itemError(item, i)
+      if (failure !== undefined) {
+        return err(failure)
+      }
+      const sql = extractSql(statements[i])
+      if (sql !== undefined && isSelectStatement(sql)) {
+        return ok({
+          type: "query",
+          columns: item.columns ?? [],
+          types: item.types ?? [],
+          values: item.values ?? [],
+          time: item.time
+        })
+      }
+      return ok({ type: "execute", ...executeResult(item) })
+    }),
+    transaction,
+    statements.length
+  )
 }
 
 // =============================================================================
@@ -1815,7 +1989,8 @@ function resultItems<Item>(
   raw: unknown,
   kind: string,
   expected: number | undefined,
-  writes: boolean
+  writes: boolean,
+  transaction = false
 ): Result<Item[], ClientError> {
   if (isRecord(raw) && typeof raw.error === "string") {
     return err(new QueryError(raw.error, { outcomeUnknown: writes }))
@@ -1837,7 +2012,16 @@ function resultItems<Item>(
   if (!wellFormed) {
     return err(new ConnectionError(`malformed ${kind} response`))
   }
-  if (expected !== undefined && items.length !== expected) {
+  // A failed transaction stops at the failing statement, so its results end with that error.
+  const last: unknown = items.at(-1)
+  const stoppedTransaction =
+    transaction &&
+    expected !== undefined &&
+    items.length > 0 &&
+    items.length < expected &&
+    isRecord(last) &&
+    (last.error !== undefined || (last.error_v2 !== undefined && last.error_v2 !== null))
+  if (expected !== undefined && items.length !== expected && !stoppedTransaction) {
     return err(
       new ConnectionError(
         `${kind} response has ${String(items.length)} results for ${String(expected)} statements`
