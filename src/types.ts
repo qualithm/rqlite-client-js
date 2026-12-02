@@ -260,7 +260,11 @@ export type ReadOptions = {
 
 /** Options for execute (write) operations. */
 export type ExecuteOptions = CallOptions & {
-  /** Wrap all statements in a transaction. */
+  /**
+   * Wrap all statements in a transaction, so a failure applies none of them. Without it, rqlite
+   * applies every statement that succeeds, and a failure returns a `BatchError` listing each
+   * statement's outcome.
+   */
   transaction?: boolean
   /** Queue the write on the leader (returns immediately). */
   queue?: boolean
@@ -290,7 +294,11 @@ export type QueryOptions = CallOptions &
 /** Options for unified request (mixed read/write) operations. */
 export type RequestBatchOptions = CallOptions &
   ReadOptions & {
-    /** Wrap all statements in a transaction. */
+    /**
+     * Wrap all statements in a transaction, so a failure applies none of them. Without it, rqlite
+     * applies every statement that succeeds, and a failure returns a `BatchError` listing each
+     * statement's outcome.
+     */
     transaction?: boolean
   }
 

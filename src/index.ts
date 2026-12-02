@@ -12,6 +12,7 @@ export { err, isErr, isOk, ok, toRows, toRowsPaginated } from "./result.js"
 export type { ConnectionStopReason, RqliteClientError, RqliteErrorTag } from "./errors.js"
 export {
   AuthenticationError,
+  BatchError,
   ConfigError,
   ConnectionError,
   DuplicateColumnError,
