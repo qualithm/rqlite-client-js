@@ -4,7 +4,8 @@
  * Demonstrates leader redirect handling, node health checks, cluster inspection,
  * and cluster discovery with multiple seed hosts.
  *
- * Requires a running rqlite cluster (`docker compose up -d`).
+ * Requires your own 3-node rqlite cluster, with nodes at `localhost:4001`, `localhost:4003`
+ * and `localhost:4005`.
  *
  * @example
  * ```bash

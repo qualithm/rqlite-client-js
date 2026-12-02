@@ -3,7 +3,7 @@
  *
  * Demonstrates wrapping multiple statements in an atomic transaction.
  *
- * Requires a running rqlite node (`docker compose up -d`).
+ * Requires a running rqlite node (see examples/README.md).
  *
  * @example
  * ```bash
