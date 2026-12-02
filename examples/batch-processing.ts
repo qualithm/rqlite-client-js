@@ -3,7 +3,7 @@
  *
  * Demonstrates executing and querying multiple statements in a single request.
  *
- * Requires a running rqlite node (`docker compose up -d`).
+ * Requires a running rqlite node (see examples/README.md).
  *
  * @example
  * ```bash

@@ -3,7 +3,8 @@
  *
  * Demonstrates creating a client, inserting data, and reading it back.
  *
- * Requires a running rqlite node (`docker compose up -d`).
+ * Requires a running rqlite node (see examples/README.md), at `RQLITE_HOST` (default
+ * `localhost:4001`).
  *
  * @example
  * ```bash
@@ -19,7 +20,7 @@ async function main(): Promise<void> {
   console.log("=== Basic Usage ===\n")
 
   // Create a client connected to a local rqlite node
-  const client = createRqliteClient({ host: "localhost:4001" })
+  const client = createRqliteClient({ host: process.env.RQLITE_HOST ?? "localhost:4001" })
 
   // Create a table
   console.log("--- Creating table ---")
@@ -28,6 +29,7 @@ async function main(): Promise<void> {
   )
   if (!create.ok) {
     console.error("failed to create table:", create.error.message)
+    process.exitCode = 1
     return
   }
   console.log("  Table created")
@@ -40,6 +42,7 @@ async function main(): Promise<void> {
   ])
   if (!insert.ok) {
     console.error("failed to insert:", insert.error.message)
+    process.exitCode = 1
     return
   }
   console.log(`  Inserted row (id: ${String(insert.value.lastInsertId)})`)
@@ -49,6 +52,7 @@ async function main(): Promise<void> {
   const query = await client.query("SELECT * FROM users")
   if (!query.ok) {
     console.error("failed to query:", query.error.message)
+    process.exitCode = 1
     return
   }
 
@@ -60,11 +64,17 @@ async function main(): Promise<void> {
   // Parameterised query
   console.log("\n--- Parameterised query ---")
   const find = await client.query("SELECT name, email FROM users WHERE name = ?", ["Alice"])
-  if (find.ok) {
-    console.log(`  Found ${String(find.value.values.length)} row(s)`)
+  if (!find.ok) {
+    console.error("failed to query:", find.error.message)
+    process.exitCode = 1
+    return
   }
+  console.log(`  Found ${String(find.value.values.length)} row(s)`)
 
   console.log("\nDone.")
 }
 
-main().catch(console.error)
+main().catch((error: unknown) => {
+  console.error(error)
+  process.exitCode = 1
+})

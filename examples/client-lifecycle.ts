@@ -4,7 +4,7 @@
  * Demonstrates `destroy()` for cleanup, `AbortSignal` for request cancellation,
  * and `serverVersion()` for runtime version checks.
  *
- * Requires a running rqlite node (`docker compose up -d`).
+ * Requires a running rqlite node (see examples/README.md).
  *
  * @example
  * ```bash

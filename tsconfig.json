@@ -1,4 +1,9 @@
 {
+  "compilerOptions": {
+    "paths": {
+      "@qualithm/rqlite-client": ["./src/index.ts"]
+    }
+  },
   "files": [],
   "references": [
     {

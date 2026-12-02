@@ -5,7 +5,7 @@
  * result sets, and `toRows()` / `toRowsPaginated()` for converting array
  * results into keyed row objects.
  *
- * Requires a running rqlite node (`docker compose up -d`).
+ * Requires a running rqlite node (see examples/README.md).
  *
  * @example
  * ```bash

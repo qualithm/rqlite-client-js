@@ -142,6 +142,9 @@ function receives the same arguments as the global `fetch` and must return a `Pr
 
 ```ts
 // Node.js with undici
+import { readFileSync } from "node:fs"
+
+import { createRqliteClient } from "@qualithm/rqlite-client"
 import { Agent, fetch as undiciFetch } from "undici"
 
 const agent = new Agent({
@@ -571,6 +574,7 @@ See the [`examples/`](examples/README.md) directory for runnable examples:
 | [`client-lifecycle.ts`](examples/client-lifecycle.ts)     | Abort signals, `destroy()`, and server version                      |
 
 ```bash
+bun install
 bun run examples/basic-usage.ts
 ```
 

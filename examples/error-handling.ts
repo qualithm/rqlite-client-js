@@ -3,7 +3,7 @@
  *
  * Demonstrates Result-based error handling and typed error narrowing.
  *
- * Requires a running rqlite node (`docker compose up -d`).
+ * Requires a running rqlite node (see examples/README.md).
  *
  * @example
  * ```bash
