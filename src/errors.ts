@@ -63,6 +63,9 @@ export class RqliteError extends Error {
   }
 }
 
+/** SQLite's primary result code for a constraint violation. */
+const SQLITE_CONSTRAINT = 19
+
 /** Why a request stopped without an answer. */
 export type ConnectionStopReason = "timeout" | "aborted" | "destroyed"
 
@@ -126,14 +129,38 @@ export class QueryError extends RqliteError {
   /** The 0-based index of the failing statement in a batch, when rqlite reported it per statement. */
   readonly statementIndex: number | undefined
 
+  /** SQLite's primary result code (e.g. 19 for a constraint), when rqlite sent `error_v2`. */
+  readonly code: number | undefined
+
+  /** SQLite's extended result code (e.g. 2067 for a UNIQUE constraint), when rqlite sent it. */
+  readonly extendedCode: number | undefined
+
   constructor(
     message: string,
-    options?: ErrorOptions & { outcomeUnknown?: boolean; statementIndex?: number }
+    options?: ErrorOptions & {
+      outcomeUnknown?: boolean
+      statementIndex?: number
+      code?: number
+      extendedCode?: number
+    }
   ) {
     super(message, options)
     this.name = "QueryError"
     this.outcomeUnknown = options?.outcomeUnknown ?? false
     this.statementIndex = options?.statementIndex
+    this.code = options?.code
+    this.extendedCode = options?.extendedCode
+  }
+
+  /**
+   * Whether SQLite rejected the statement for a constraint: UNIQUE, PRIMARY KEY, NOT NULL, CHECK or
+   * FOREIGN KEY. Reads the result code, so it needs rqlite's `error_v2`; otherwise it's false.
+   * @returns true for SQLITE_CONSTRAINT and its extended codes
+   */
+  isConstraintViolation(): boolean {
+    const primary =
+      this.code ?? (this.extendedCode === undefined ? undefined : this.extendedCode & 0xff)
+    return primary === SQLITE_CONSTRAINT
   }
 
   /** Type-narrowing check for QueryError: an instance, or an object with its tag. */
