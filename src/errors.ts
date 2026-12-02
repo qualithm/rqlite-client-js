@@ -17,6 +17,8 @@
  * ```
  */
 
+import type { Result } from "./result.js"
+
 const RQLITE_ERROR_TAG = "RqliteError" as const
 const CONNECTION_ERROR_TAG = "ConnectionError" as const
 const QUERY_ERROR_TAG = "QueryError" as const
@@ -166,6 +168,45 @@ export class QueryError extends RqliteError {
   /** Type-narrowing check for QueryError: an instance, or an object with its tag. */
   static override isError(value: unknown): value is QueryError {
     return value instanceof QueryError || tagOf(value) === QUERY_ERROR_TAG
+  }
+}
+
+/**
+ * A batch in which at least one statement failed. Without a transaction, rqlite still applies the
+ * other statements, so check `results` before retrying: resending the whole batch applies the
+ * successful statements twice. Its tag stays `"QueryError"`, so `QueryError.isError` matches it.
+ */
+export class BatchError extends QueryError {
+  /** The 0-based index of the first statement that failed. */
+  readonly failedIndex: number
+
+  /**
+   * One outcome per statement, in order: the statement's result, or its error. In a transaction,
+   * every statement is an error: the failing one's own, "rolled back" before it and "not run"
+   * after it.
+   */
+  readonly results: Result<unknown, QueryError>[]
+
+  /** Whether the batch ran in a transaction, in which case rqlite applied none of it. */
+  readonly transaction: boolean
+
+  constructor(
+    first: QueryError,
+    failedIndex: number,
+    results: Result<unknown, QueryError>[],
+    transaction: boolean
+  ) {
+    super(first.message, {
+      cause: first,
+      statementIndex: failedIndex,
+      code: first.code,
+      extendedCode: first.extendedCode,
+      outcomeUnknown: first.outcomeUnknown
+    })
+    this.name = "BatchError"
+    this.failedIndex = failedIndex
+    this.results = results
+    this.transaction = transaction
   }
 }
 
