@@ -1249,7 +1249,14 @@ async function handleResponse<T>(
   }
 
   if (!response.ok) {
-    const read = await readText(response, ERROR_BODY_BYTES, true).catch(() => undefined)
+    const read = await readText(response, ERROR_BODY_BYTES, true).catch((error: unknown) => {
+      // An abort mid-body is the request's timeout, cancel or destroy; anything else just loses
+      // the body.
+      if (error instanceof DOMException && error.name === "AbortError") {
+        throw error
+      }
+      return undefined
+    })
     const body = read?.ok === true && read.text !== "" ? read.text : undefined
     return err(
       new ConnectionError(`rqlite returned HTTP ${String(response.status)}`, {
@@ -1485,14 +1492,18 @@ type RqliteItemError = {
  * @returns the error, or undefined when the statement succeeded
  */
 function itemError(item: RqliteItemError, statementIndex: number): QueryError | undefined {
-  const v2 = isRecord(item.error_v2) ? item.error_v2 : undefined
-  if (v2 === undefined && item.error === undefined) {
+  const raw: unknown = item.error_v2
+  const hasV2 = raw !== undefined && raw !== null
+  if (!hasV2 && item.error === undefined) {
     return undefined
   }
+  const v2 = isRecord(raw) ? (raw as RqliteErrorV2) : undefined
   const message =
     typeof v2?.message === "string" && v2.message !== ""
       ? v2.message
-      : (item.error ?? "statement failed")
+      : typeof raw === "string" && raw !== ""
+        ? raw
+        : (item.error ?? "statement failed")
   const sqlite = isRecord(v2?.sqlite) ? v2.sqlite : undefined
   return new QueryError(message, {
     statementIndex,
