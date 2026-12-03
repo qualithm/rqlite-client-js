@@ -2,7 +2,7 @@
 
 A portable summary for agents that don't load `.claude/rules/`; those files are the full contract.
 
-- **Checks** — run `.claude/rules/checks.md` before committing; it matches CI.
+- **Checks** — before committing, run `.claude/rules/checks.md`: CI's every-PR checks.
 - **Commits** — Conventional Commit header only: `type(scope)!: subject`, imperative, lowercase, no
   trailing period. `Refs: qualithm/pm#N` for progress, `Closes:` only when the commit completes the
   issue. An agent signs its commits with `Co-Authored-By: Claude <noreply@anthropic.com>`. Never
