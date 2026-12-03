@@ -7,7 +7,7 @@ Runnable examples demonstrating rqlite client usage.
 Start a local rqlite node (default: `localhost:4001`):
 
 ```bash
-docker run -p 4001:4001 rqlite/rqlite:10.6.6@sha256:e98baaf915dcbb0abb43f6ef0c1ba7c1dc35efb3d0e63ecd42f313f7fecb7f0d
+docker run -p 4001:4001 rqlite/rqlite:10.7.1@sha256:e6201c43f3d3d19f2ba18ac3e04203a02968e5029eda7fee70b494e8b4764d99
 ```
 
 `cluster-failover.ts` and `consistency-levels.ts` need your own 3-node cluster instead; their
