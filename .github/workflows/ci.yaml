@@ -202,20 +202,43 @@ jobs:
       - name: Lint
         if: ${{ !cancelled() && steps.install.outcome == 'success' && env.CODE == 'true' }}
         run: bun run lint
+      - name: Type check
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && env.CODE == 'true' }}
+        run: bun run typecheck
+      # The release build: declaration emit and the repo's copy steps can fail
+      # where the no-emit type check passes.
+      - name: Build
+        id: build
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && env.CODE == 'true' }}
+        run: bun run build
       # npm reads package.json more strictly than Bun (it rejects a comment key
       # inside `overrides`, for one), and only the release job runs npm. Pack
-      # without scripts so a manifest npm won't publish fails here, not at
-      # release time after the tag already exists.
+      # the built package without scripts, so a manifest npm won't publish or
+      # an `exports` target the package leaves out fails here, not at release.
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         if: ${{ !cancelled() && steps.install.outcome == 'success' && env.CODE == 'true' }}
         with:
           node-version: "22"
-      - name: Check npm can pack the manifest
+      - name: Check npm packs every exports target
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: >-
+          node -e 'const p = require("./package.json"); const packed = new
+          Set(JSON.parse(require("child_process").execSync("npm pack --dry-run --ignore-scripts
+          --json", { encoding: "utf8" }))[0].files.map((f) => f.path)); const targets = []; const
+          walk = (v) => { if (typeof v === "string") targets.push(v.replace(/^\.\//, "")); else if
+          (v && typeof v === "object") Object.values(v).forEach(walk) }; walk(p.exports); const glob
+          = (t) => new RegExp("^" + t.split("*").map((s) => s.replace(/[.+?^\x24{}()|[\]\\]/g, (c)
+          => "\\" + c)).join(".+") + "\x24"); const missing = targets.filter((t) => (t.includes("*")
+          ? ![...packed].some((f) => glob(t).test(f)) : !packed.has(t))); if (missing.length > 0) {
+          console.error("exports targets missing from the packed files: " + missing.join(", "));
+          process.exit(1) } console.log("packed all " + targets.length + " exports targets")'
+      # A broken doc comment (an unknown tag, a bad link, a referenced type
+      # left unexported) fails it; a missing one doesn't.
+      - name: Docs
         if: ${{ !cancelled() && steps.install.outcome == 'success' && env.CODE == 'true' }}
-        run: npm pack --dry-run --ignore-scripts
-      - name: Type check
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && env.CODE == 'true' }}
-        run: bun run typecheck
+        run: >-
+          bun run docs --treatWarningsAsErrors --validation.notDocumented false --out
+          "$RUNNER_TEMP/docs"
 
   test-bun:
     name: Test (Bun ${{ matrix.bun-version }})
@@ -511,26 +534,6 @@ jobs:
             exit 1
           fi
   # dx:generated-drift-end
-  docs:
-    name: Docs
-    needs: changes
-    # Full tier: the API docs build only on the main hop, where a release is
-    # cut from. A broken doc comment (an unknown tag, a bad link, a
-    # referenced type left unexported) fails it; a missing one doesn't.
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.is-main == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: "1.4.4"
-      - run: bun install --frozen-lockfile
-      - name: Build the API docs (typedoc)
-        run: >-
-          bun run docs --treatWarningsAsErrors --validation.notDocumented false --out
-          "$RUNNER_TEMP/docs"
-
   # Runs only when a job failed or was cancelled, and fails then. On a green
   # run it skips, which bills nothing and still satisfies the required check:
   # GitHub reports a job skipped by its `if` as successful (qualithm/pm#3010).
@@ -548,8 +551,7 @@ jobs:
         validate-runtime,
         coverage,
         integration,
-        generated-drift,
-        docs
+        generated-drift
       ]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
