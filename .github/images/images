@@ -193,6 +193,11 @@ DOCKERFILE_RE = re.compile(r"(?:^|/)(?:Dockerfile|Containerfile)[^/]*$|\.Dockerf
 COMPOSE_RE = re.compile(r"(?:^|/)(?:docker-)?compose[^/]*\.ya?ml$")
 WORKFLOW_RE = re.compile(r"^\.github/(?:workflows/[^/]+|actions/.+/action)\.ya?ml$")
 HELM_TEMPLATE_RE = re.compile(r"(?:^|/)templates/")
+SHELL_FILE_RE = re.compile(r"(?:\.(?:sh|bash)$|(?:^|/)(?:Makefile|[^/]+\.mk)$|(?:^|/)scripts/[^/]+$)")
+SHEBANG_RE = re.compile(r"^#!\S*(?:/|\s)(?:ba|da|z)?sh\b")
+ASSIGNMENT_RE = re.compile(
+    r"""^\s*(?:(?:export|readonly|local|declare(?:\s+-[A-Za-z]+)*)\s+)?[A-Za-z_][A-Za-z0-9_]*\s*[:?]?=\s*(["']?)([^"'#\s]+)\1\s*(?:#.*)?$"""
+)
 DOCKER_CMD_RE = re.compile(r"\bdocker\s+(?:image\s+)?(?:run|pull|create)\s+(?P<args>.*)$")
 DOCKER_BOOL_FLAGS = {
     "-d", "--detach", "--rm", "-i", "-t", "-it", "-ti", "--init", "--privileged", "--read-only",
@@ -527,6 +532,26 @@ def scan_code(repo: str, rel: str, text: str, known: set[str]) -> list[Reference
     return out
 
 
+def is_shell_file(rel: str, text: str) -> bool:
+    """A shell script or Makefile: by extension, name, a scripts/ directory or a sh/bash shebang."""
+    return bool(SHELL_FILE_RE.search(rel) or SHEBANG_RE.match(text))
+
+
+def scan_shell_assignments(repo: str, rel: str, text: str, known: set[str]) -> list[Reference]:
+    """NAME="<image>" assignments in a shell script or Makefile, for a script that runs
+    docker run "$NAME": the command names only the variable, so the pin lives here. The value
+    must be unmistakably an image or carry a digest, so Docker Hub shorthand counts once pinned."""
+    out = []
+    for n, line in enumerate(text.splitlines(), 1):
+        m = ASSIGNMENT_RE.match(line)
+        if not m or "$" in m.group(2):
+            continue
+        im = IMAGE_RE.match(m.group(2))
+        if im and (im["digest"] or looks_like_image(m.group(2), known)):
+            out.append(Reference(repo, rel, n, m.group(2)))
+    return out
+
+
 def scan_commands(repo: str, rel: str, text: str, markdown: bool, known: set[str] = frozenset()) -> list[Reference]:
     """docker run/pull/create anywhere. In Markdown only fenced code counts, plus
     FROM in dockerfile fences and image: in YAML or unlabelled fences."""
@@ -799,6 +824,8 @@ def scan_repo(
             refs += scan_commands(repo, rel, text, markdown=False, known=known)
         else:
             refs += scan_commands(repo, rel, text, markdown=False, known=known)
+            if is_shell_file(rel, text):
+                refs += scan_shell_assignments(repo, rel, text, known)
     return refs, findings
 
 
