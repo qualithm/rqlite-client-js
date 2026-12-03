@@ -58,3 +58,16 @@ export type {
   TaggedExecuteResult,
   TaggedQueryResult
 } from "./types.js"
+
+/** A shape the docs cannot include, because it is not exported. */
+type ScratchHidden = { value: number }
+
+/**
+ * Reads a value through a type left unexported.
+ *
+ * @param input - the hidden shape
+ * @returns its value
+ */
+export function scratchRead(input: ScratchHidden): number {
+  return input.value
+}
