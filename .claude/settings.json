@@ -137,6 +137,7 @@
       "Bash(dx images)",
       "Bash(dx email)",
       "Bash(dx issues)",
+      "Bash(dx hub)",
       "Bash(dx lib)",
       "Bash(dx machine)",
       "Bash(dx enterprise-settings)",
@@ -192,6 +193,8 @@
       "Bash(dx ci drift *)",
       "Bash(dx chat drift)",
       "Bash(dx chat drift *)",
+      "Bash(dx hub drift)",
+      "Bash(dx hub drift *)",
       "Bash(dx lib drift)",
       "Bash(dx lib drift *)",
       "Bash(dx pr drift)",
@@ -326,6 +329,8 @@
       "Bash(dx chat sync *)",
       "Bash(dx ci sync)",
       "Bash(dx ci sync *)",
+      "Bash(dx hub sync)",
+      "Bash(dx hub sync *)",
       "Bash(dx lib sync)",
       "Bash(dx lib sync *)",
       "Bash(dx pr sync)",
@@ -417,7 +422,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "input=$(cat); dx=\"$HOME/.local/bin/dx\"; [ -x \"$dx\" ] || exit 0; cmd=${input#*'\"command\":'}; cmd=${cmd%%'\",\"'*}; case $cmd in *\"\\$'\"*) ;; *) case $(printf '%s' \"$cmd\" | tr -d \"\\\\\\\\\\\"'\") in *infisical*|*tofu*|*terragrunt*|*make*|*doctl*|*aws*|*'cd '*) ;; *) exit 0 ;; esac ;; esac; printf '%s' \"$input\" | \"$dx\" guard || true; exit 0",
+            "command": "input=$(cat); dx=\"$HOME/.local/bin/dx\"; [ -x \"$dx\" ] || exit 0; cmd=${input#*'\"command\":'}; cmd=${cmd%%'\",\"'*}; case $cmd in *\"\\$'\"*) ;; *) case $(printf '%s' \"$cmd\" | tr -d \"\\\\\\\\\\\"'\") in *infisical*|*tofu*|*terragrunt*|*make*|*doctl*|*aws*|*trust*|*'cd '*) ;; *) exit 0 ;; esac ;; esac; printf '%s' \"$input\" | \"$dx\" guard || true; exit 0",
             "timeout": 10
           }
         ]
@@ -448,7 +453,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "echo 'Context was just compacted. If this session was running the shift or focus skill, your first two tool calls, even when the summary names a next step, are: invoke that skill, then Read shift.md in the scratchpad directory your system prompt names. Then rerun the order from step 0. Never start a second dx git land on a PR already queued or landing.'"
+            "command": "echo 'Context was just compacted. If this session was running the shift or scope skill, your first two tool calls, even when the summary names a next step, are: invoke that skill, then Read shift.md in the scratchpad directory your system prompt names. Then rerun the order from step 0. Never start a second dx git land on a PR already queued or landing.'"
           }
         ]
       }
