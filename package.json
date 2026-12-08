@@ -104,7 +104,7 @@
     "linkify-it": "5.0.2",
     "browserslist": "4.29.0",
     "baseline-browser-mapping": "2.11.25",
-    "minimatch": "11.0.9"
+    "minimatch": "11.0.10"
   },
   "//overrides": {
     "@babel/core": "security: GHSA-4x5r-pxfx-6jf8 affects <=7.29.0; pinned to patched 7.29.6",
@@ -113,7 +113,7 @@
     "linkify-it": "security: GHSA-22p9-wv53-3rq4 and GHSA-v245-v573-v5vm affect <=5.0.1; pinned to patched 5.0.2 (typedoc's docs build)",
     "browserslist": "security: browserslist ≤4.28.6; pinned to patched 4.29.0",
     "baseline-browser-mapping": "security: >=2.0.0 <2.11.0; pinned to 2.11.25 (GHSA-w5vr-8v7q-w6rv)",
-    "minimatch": "security: GHSA-g3hv-75wg-m249 and GHSA-cf2h-pxjq-68xw fixed only in >=11.0.7; typedoc asks ^10, so it is patched to use 11's public match()",
+    "minimatch": "security: GHSA-g3hv-75wg-m249 and GHSA-cf2h-pxjq-68xw fixed only in >=11.0.7, GHSA-3924-r96c-gp9w in >=11.0.10; typedoc asks ^10, so it is patched to use 11's public match()",
     "typedoc": "patched (patches/): calls Minimatch#matchOne, which minimatch 11 made internal; drop once TypeStrong/typedoc#3150 ships"
   },
   "patchedDependencies": {
