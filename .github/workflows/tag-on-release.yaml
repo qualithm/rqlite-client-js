@@ -53,22 +53,32 @@ permissions:
 
 jobs:
   tag:
-    if: ${{ !endsWith(github.repository, '-example') }}
+    # Only main is released: a manual run from any other ref is skipped rather
+    # than tagging that ref's tip.
+    if: ${{ !endsWith(github.repository, '-example') && github.ref == 'refs/heads/main' }}
     name: Tag main when version changes
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # This environment admits only the core branches. Binding it is the first
+    # step: the App's key is still an org secret, readable from any branch,
+    # until it moves into this environment and the org copy is deleted.
+    environment: branch-sync
     steps:
+      # A new tag on a commit that changes a workflow file is refused without
+      # workflows write.
       - name: Generate GitHub App token
         id: app-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
           client-id: ${{ secrets.CI_GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.CI_GH_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
 
       - name: Checkout main commit
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          # github.sha is the pushed main commit (or the branch tip on manual
+          # github.sha is the pushed main commit (or main's tip on manual
           # dispatch). fetch-depth 0 + tags so we can detect an already-released
           # version.
           ref: ${{ github.sha }}
