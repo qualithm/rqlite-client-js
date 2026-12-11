@@ -439,6 +439,17 @@
         ]
       }
     ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "dx=\"$HOME/.local/bin/dx\"; [ -x \"$dx\" ] || exit 0; \"$dx\" pr mine --hook 2>/dev/null; exit 0",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
     "SessionStart": [
       {
         "hooks": [
