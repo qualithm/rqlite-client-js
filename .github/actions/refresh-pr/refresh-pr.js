@@ -440,13 +440,13 @@ class Harvester {
     this.dir = dir;
     this.api = api;
   }
-  async harvest(range, deliveredOnly) {
+  async texts(range, deliveredOnly) {
     const texts = [];
     const seen = new Set;
     for (const sha of await this.rangeShas(range, deliveredOnly)) {
       await this.gather(sha, texts, seen, 0);
     }
-    return classifyRefs(texts);
+    return texts;
   }
   async rangeShas(range, deliveredOnly) {
     const log = await git(this.dir, ["log", "--reverse", "--format=%H", range]);
@@ -553,9 +553,6 @@ class Harvester {
 function isTruthy(value) {
   return value !== undefined && value !== null && value !== "" && value !== false && value !== 0;
 }
-async function harvestRefs(options) {
-  return new Harvester(options.dir, options.api).harvest(options.range, options.deliveredOnly === true);
-}
 async function runStamps(dir, range) {
   const log = await git(dir, ["log", "--reverse", "--format=%B", range]);
   const lines = log.stdout.split(`
@@ -569,6 +566,48 @@ async function runStamps(dir, range) {
     }
   }
   return [...stamps, ...authors.values()];
+}
+var MIGRATION_PATH = /(^|\/)migrations?\//;
+var BREAKING_LINE = /^(?:- )?([a-z]+(?:\([^)]*\))?!:.*)$/;
+function breakingChanges(texts) {
+  const found = new Set;
+  for (const text of texts) {
+    const lines = text.split(`
+`).map((line) => line.trim());
+    for (const line of lines) {
+      const match = BREAKING_LINE.exec(line);
+      if (match?.[1] !== undefined) {
+        found.add(match[1]);
+      }
+    }
+    const [subject = ""] = lines;
+    if (/^BREAKING[ -]CHANGE:/m.test(text) && subject !== "") {
+      found.add(subject);
+    }
+  }
+  return [...found];
+}
+async function promotionFlags(dir, base, from, texts) {
+  const diff = ["diff", "--name-only", "--diff-filter=AMR", `origin/${base}...origin/${from}`];
+  const files = (await git(dir, diff)).stdout.split(`
+`).filter((path) => MIGRATION_PATH.test(path));
+  const breaking = breakingChanges(texts);
+  const sections = [];
+  if (files.length > 0) {
+    sections.push(`**Migrations**
+
+${files.map((path) => `- \`${path}\``).join(`
+`)}`);
+  }
+  if (breaking.length > 0) {
+    sections.push(`**Breaking**
+
+${breaking.map((subject) => `- ${subject}`).join(`
+`)}`);
+  }
+  return sections.map((section) => `
+
+${section}`).join("");
 }
 async function synthesizePr(options) {
   const { dir, base, from } = options;
@@ -602,7 +641,11 @@ ${bullets}`;
 
 ${bullets}`;
   }
-  const refs = await harvestRefs({ dir, range, api: options.api, deliveredOnly: promotion });
+  const texts = await new Harvester(dir, options.api).texts(range, promotion);
+  if (promotion) {
+    body = `${body}${await promotionFlags(dir, base, from, texts)}`;
+  }
+  const refs = classifyRefs(texts);
   let refsOneline = "";
   if (refs.length > 0) {
     const closing = base === await options.closingBranch();
