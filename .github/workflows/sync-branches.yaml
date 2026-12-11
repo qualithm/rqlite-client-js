@@ -60,17 +60,30 @@ jobs:
     # it. A promotion into test merged by the App is skipped too; the daily
     # schedule realigns development onto it. A scheduled run's actor is whoever
     # last edited the cron line, so the guard never skips it. A pull_request run
-    # has nothing to sync (its ref is the PR merge ref), so it never starts.
+    # has nothing to sync (its ref is the PR merge ref), so it never starts. A
+    # manual run starts only from a core branch (matched by full ref, so a tag
+    # named like one doesn't pass): from any other ref it would run that ref's
+    # copy of this file with the App token.
     if: >-
-      github.event_name != 'pull_request' && (github.event_name == 'schedule' || github.ref_name ==
-      'main' || github.actor != 'qualithm-ci[bot]')
+      github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || github.ref
+      == 'refs/heads/main' || github.ref == 'refs/heads/test' || github.ref ==
+      'refs/heads/development') && (github.event_name == 'schedule' || github.ref_name == 'main' ||
+      github.actor != 'qualithm-ci[bot]')
+    # This environment admits only the core branches. Binding it is the first
+    # step: the App's key is still an org secret, readable from any branch,
+    # until it moves into this environment and the org copy is deleted.
+    environment: branch-sync
     steps:
+      # A realign rewrites development onto commits that may change workflow
+      # files, which GitHub refuses to push without workflows write.
       - name: Generate GitHub App token
         id: app-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
           client-id: ${{ secrets.CI_GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.CI_GH_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
 
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
