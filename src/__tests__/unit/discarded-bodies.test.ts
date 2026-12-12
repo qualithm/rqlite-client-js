@@ -30,7 +30,12 @@ function ok(): Response {
 }
 
 function client(config: Partial<RqliteConfig> = {}): RqliteClient {
-  return new RqliteClient({ host: "localhost:4001", clusterDiscovery: false, ...config })
+  return new RqliteClient({
+    host: "localhost:4001",
+    clusterDiscovery: false,
+    redirectHosts: ["localhost:4003"],
+    ...config
+  })
 }
 
 describe("dropped response bodies", () => {

@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { RqliteClient } from "../../client"
-import { ConnectionError } from "../../errors"
+import { ConfigError, ConnectionError } from "../../errors"
 import { isErr, isOk } from "../../result"
+import type { RqliteConfig } from "../../types"
 
 // =============================================================================
 // Helpers
@@ -43,7 +44,12 @@ function mockFetch(response: MockResponseInit): ReturnType<typeof vi.fn> {
 function createClient(
   options?: Partial<ConstructorParameters<typeof RqliteClient>[0]>
 ): RqliteClient {
-  return new RqliteClient({ host: "localhost:4001", clusterDiscovery: false, ...options })
+  return new RqliteClient({
+    host: "localhost:4001",
+    clusterDiscovery: false,
+    redirectHosts: ["leader"],
+    ...options
+  })
 }
 
 // =============================================================================
@@ -762,5 +768,396 @@ describe("client hardening", () => {
         expect((result.error as ConnectionError).reason).toBe("aborted")
       }
     })
+  })
+})
+
+// =============================================================================
+// Leader redirect pinning (qualithm/pm#5327)
+// =============================================================================
+
+const ROWS = '{"results":[{"columns":["x"],"types":["integer"],"values":[[1]]}]}'
+
+/** A `/nodes` body listing each address as a reachable node. */
+function nodesBody(...addrs: string[]): string {
+  return JSON.stringify(
+    Object.fromEntries(
+      addrs.map((addr, i) => [String(i), { id: String(i), api_addr: addr, reachable: true }])
+    )
+  )
+}
+
+/**
+ * A fetch where each origin answers from a handler: `/nodes` from `nodes`, everything else from
+ * `route`, and an unlisted origin with rows.
+ */
+function routedFetch(
+  route: (url: URL) => Response | undefined,
+  nodes: (url: URL) => Response = () => new Response(nodesBody())
+): ReturnType<typeof vi.fn> {
+  const fetchMock = vi.fn(async (input: string) => {
+    const url = new URL(input)
+    if (url.pathname === "/nodes") {
+      return Promise.resolve(nodes(url))
+    }
+    return Promise.resolve(route(url) ?? new Response(ROWS))
+  })
+  vi.stubGlobal("fetch", fetchMock)
+  return fetchMock
+}
+
+function redirectTo(location: string): Response {
+  return new Response(null, { status: 301, headers: { Location: location } })
+}
+
+function callsTo(fetchMock: ReturnType<typeof vi.fn>, host: string): string[] {
+  return fetchMock.mock.calls
+    .map((call) => String(call[0]))
+    .filter((url) => new URL(url).host === host)
+}
+
+function nodesCallsOf(fetchMock: ReturnType<typeof vi.fn>): string[] {
+  return fetchMock.mock.calls
+    .map((call) => String(call[0]))
+    .filter((url) => new URL(url).pathname === "/nodes")
+}
+
+function authOf(fetchMock: ReturnType<typeof vi.fn>, host: string): unknown {
+  const call = fetchMock.mock.calls.find((c) => new URL(String(c[0])).host === host)
+  return (call?.[1] as { headers: Record<string, string> } | undefined)?.headers.Authorization
+}
+
+async function settled(client: RqliteClient): Promise<void> {
+  await vi.waitFor(() => {
+    expect((client as unknown as { discoveryRun: unknown }).discoveryRun).toBeUndefined()
+  })
+}
+
+const AUTH = { username: "u", password: "p" }
+
+describe("leader redirect pinning", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    vi.setSystemTime(10_000)
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  it.each([true, false])(
+    "refuses a redirect to a host outside the peer set and sends it nothing (discovery %s)",
+    async (clusterDiscovery) => {
+      const fetchMock = routedFetch(
+        (url) =>
+          url.port === "4001" ? redirectTo("http://evil.example:4001/db/query") : undefined,
+        () => new Response(nodesBody("http://localhost:4001", "http://localhost:4002"))
+      )
+      const client = new RqliteClient({ host: "localhost:4001", auth: AUTH, clusterDiscovery })
+
+      const result = await client.query("SELECT secret FROM t WHERE id = ?", [1])
+
+      expect(result.ok).toBe(false)
+      if (!result.ok) {
+        expect(ConnectionError.isError(result.error)).toBe(true)
+        expect(result.error.message).toBe("redirect to unknown host")
+      }
+      expect(callsTo(fetchMock, "evil.example:4001")).toEqual([])
+      expect(nodesCallsOf(fetchMock)).toEqual(
+        clusterDiscovery ? ["http://localhost:4001/nodes"] : []
+      )
+    }
+  )
+
+  it("follows a redirect to a seed peer and sends it the credentials", async () => {
+    const fetchMock = routedFetch((url) =>
+      url.port === "4001" ? redirectTo("http://localhost:4002/db/query") : undefined
+    )
+    const client = new RqliteClient({
+      host: "localhost:4001",
+      hosts: ["localhost:4002"],
+      auth: AUTH,
+      clusterDiscovery: false
+    })
+
+    expect((await client.query("SELECT 1")).ok).toBe(true)
+    expect(callsTo(fetchMock, "localhost:4002")).toHaveLength(1)
+    expect(authOf(fetchMock, "localhost:4002")).toBe(`Basic ${btoa("u:p")}`)
+  })
+
+  it("follows a redirect to a leader the configured host lists in /nodes", async () => {
+    const fetchMock = routedFetch(
+      (url) => (url.port === "4001" ? redirectTo("http://localhost:4003/db/query") : undefined),
+      () => new Response(nodesBody("http://localhost:4001", "http://localhost:4003"))
+    )
+    const client = new RqliteClient({ host: "localhost:4001", auth: AUTH })
+
+    expect((await client.query("SELECT 1")).ok).toBe(true)
+    expect(nodesCallsOf(fetchMock)).toEqual(["http://localhost:4001/nodes"])
+    expect(callsTo(fetchMock, "localhost:4003")).toEqual(["http://localhost:4003/db/query"])
+  })
+
+  it("follows a redirect to a discovered node that peerFilter left out of failover", async () => {
+    routedFetch(
+      (url) => (url.port === "4001" ? redirectTo("http://remote:4002/db/query") : undefined),
+      () => new Response(nodesBody("http://localhost:4001", "http://remote:4002"))
+    )
+    const client = new RqliteClient({
+      host: "localhost:4001",
+      peerFilter: (peers) => peers.filter((p) => p.includes("localhost"))
+    })
+
+    expect((await client.query("SELECT 1")).ok).toBe(true)
+    await settled(client)
+    expect((client as unknown as { peers: string[] }).peers).toEqual(["http://localhost:4001"])
+  })
+
+  it("runs discovery against the configured host after following a redirect", async () => {
+    const fetchMock = routedFetch(
+      (url) => (url.port === "4001" ? redirectTo("http://localhost:4002/db/query") : undefined),
+      () => new Response(nodesBody("http://localhost:4001", "http://localhost:4002"))
+    )
+    const client = new RqliteClient({ host: "localhost:4001", hosts: ["localhost:4002"] })
+
+    expect((await client.query("SELECT 1")).ok).toBe(true)
+    await vi.waitFor(() => {
+      expect(nodesCallsOf(fetchMock)).toHaveLength(1)
+    })
+    await settled(client)
+    expect(nodesCallsOf(fetchMock)).toEqual(["http://localhost:4001/nodes"])
+  })
+
+  it("waits for a running discovery before refusing an unknown redirect target", async () => {
+    let release: () => void = () => undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let redirect = false
+    const fetchMock = vi.fn(async (input: string) => {
+      const url = new URL(input)
+      if (url.pathname === "/nodes") {
+        await gate
+        return new Response(nodesBody("http://localhost:4001", "http://localhost:4003"))
+      }
+      if (redirect && url.port === "4001") {
+        return redirectTo("http://localhost:4003/db/query")
+      }
+      return new Response(ROWS)
+    })
+    vi.stubGlobal("fetch", fetchMock)
+    const client = new RqliteClient({ host: "localhost:4001" })
+
+    expect((await client.query("SELECT 1")).ok).toBe(true)
+    redirect = true
+    const pending = client.query("SELECT 1")
+    await vi.waitFor(() => {
+      expect(fetchMock.mock.calls.length).toBe(3)
+    })
+    release()
+
+    expect((await pending).ok).toBe(true)
+    expect(nodesCallsOf(fetchMock)).toHaveLength(1)
+  })
+
+  it("re-reads /nodes for an unknown redirect target at most once a second", async () => {
+    const fetchMock = routedFetch(
+      (url) => (url.port === "4001" ? redirectTo("http://evil.example:4001/db/query") : undefined),
+      () => new Response(nodesBody("http://localhost:4001"))
+    )
+    const client = new RqliteClient({ host: "localhost:4001" })
+
+    expect((await client.query("SELECT 1")).ok).toBe(false)
+    expect((await client.query("SELECT 1")).ok).toBe(false)
+    expect(nodesCallsOf(fetchMock)).toHaveLength(1)
+
+    vi.setSystemTime(Date.now() + 1_500)
+    expect((await client.query("SELECT 1")).ok).toBe(false)
+    expect(nodesCallsOf(fetchMock)).toHaveLength(2)
+    expect(callsTo(fetchMock, "evil.example:4001")).toEqual([])
+  })
+
+  it("never learns a new host from a failed-over peer's /nodes", async () => {
+    let primaryDown = false
+    const fetchMock = routedFetch(
+      (url) => {
+        if (url.port === "4001" && primaryDown) {
+          throw new TypeError("fetch failed")
+        }
+        return url.port === "4003" && primaryDown
+          ? redirectTo("http://evil.example:4001/db/query")
+          : undefined
+      },
+      (url) => {
+        if (url.port === "4001" && primaryDown) {
+          throw new TypeError("fetch failed")
+        }
+        return new Response(
+          url.port === "4003"
+            ? nodesBody("http://localhost:4003", "http://evil.example:4001")
+            : nodesBody("http://localhost:4001", "http://localhost:4003")
+        )
+      }
+    )
+    const client = new RqliteClient({ host: "localhost:4001", retryBaseDelayMs: 0 })
+    expect((await client.query("SELECT 1")).ok).toBe(true)
+    await vi.waitFor(() => {
+      expect((client as unknown as { peers: string[] }).peers).toHaveLength(2)
+    })
+    await settled(client)
+
+    primaryDown = true
+    vi.setSystemTime(Date.now() + 5_000)
+    const result = await client.query("SELECT 1")
+    await settled(client)
+
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.error.message).toBe("redirect to unknown host")
+    }
+    expect(nodesCallsOf(fetchMock)).toContain("http://localhost:4003/nodes")
+    expect((client as unknown as { peers: string[] }).peers).not.toContain(
+      "http://evil.example:4001"
+    )
+    expect(callsTo(fetchMock, "evil.example:4001")).toEqual([])
+  })
+
+  it("respects a failed discovery's backoff before re-reading /nodes for a redirect", async () => {
+    const fetchMock = routedFetch(
+      () => redirectTo("http://evil.example:4001/db/query"),
+      () => new Response("{}", { status: 500 })
+    )
+    const client = new RqliteClient({ host: "localhost:4001" })
+
+    await client.query("SELECT 1")
+    vi.setSystemTime(Date.now() + 1_100)
+    await client.query("SELECT 1")
+    expect(nodesCallsOf(fetchMock)).toHaveLength(2)
+
+    vi.setSystemTime(Date.now() + 1_200)
+    await client.query("SELECT 1")
+    expect(nodesCallsOf(fetchMock)).toHaveLength(2)
+    expect(callsTo(fetchMock, "evil.example:4001")).toEqual([])
+  })
+
+  it.each([
+    ["http://node/db/query", true],
+    ["https://node:443/db/query", false],
+    ["https://node/db/query", false]
+  ])("a seed of node:80 lets a redirect to %s through: %s", async (location, followed) => {
+    const fetchMock = routedFetch((url) => (url.port === "4001" ? redirectTo(location) : undefined))
+    const client = new RqliteClient({
+      host: "localhost:4001",
+      hosts: ["node:80"],
+      clusterDiscovery: false
+    })
+
+    expect((await client.query("SELECT 1")).ok).toBe(followed)
+    expect(callsTo(fetchMock, new URL(location).host)).toHaveLength(followed ? 1 : 0)
+  })
+
+  it("drops discovered nodes outside peerHosts from the peers and the redirect targets", async () => {
+    const warn = vi.fn()
+    let redirect = false
+    const fetchMock = routedFetch(
+      (url) =>
+        redirect && url.hostname === "a.rqlite.internal"
+          ? redirectTo("http://evil.example:4001/db/query")
+          : undefined,
+      () =>
+        new Response(
+          nodesBody(
+            "http://a.rqlite.internal:4001",
+            "http://b.rqlite.internal:4001",
+            "http://evil.example:4001"
+          )
+        )
+    )
+    const client = new RqliteClient({
+      host: "a.rqlite.internal:4001",
+      peerHosts: [".rqlite.internal"],
+      logger: { warn }
+    })
+
+    expect((await client.query("SELECT 1")).ok).toBe(true)
+    await vi.waitFor(() => {
+      expect((client as unknown as { peers: string[] }).peers).toHaveLength(2)
+    })
+    await settled(client)
+    expect((client as unknown as { peers: string[] }).peers).toEqual([
+      "http://a.rqlite.internal:4001",
+      "http://b.rqlite.internal:4001"
+    ])
+    expect(warn).toHaveBeenCalledWith("peer_skipped_host", {
+      peers: ["http://evil.example:4001"]
+    })
+
+    redirect = true
+    vi.setSystemTime(Date.now() + 1_500)
+    const result = await client.query("SELECT 1")
+    expect(result.ok).toBe(false)
+    expect(callsTo(fetchMock, "evil.example:4001")).toEqual([])
+  })
+
+  it("drops peerFilter entries outside peerHosts", async () => {
+    routedFetch(
+      () => undefined,
+      () => new Response(nodesBody("http://a.rqlite.internal:4001"))
+    )
+    const client = new RqliteClient({
+      host: "a.rqlite.internal:4001",
+      peerHosts: ["a.rqlite.internal"],
+      peerFilter: (peers) => [...peers, "http://evil.example:4001"]
+    })
+
+    expect((await client.query("SELECT 1")).ok).toBe(true)
+    await settled(client)
+    expect((client as unknown as { peers: string[] }).peers).toEqual([
+      "http://a.rqlite.internal:4001"
+    ])
+  })
+
+  it.each([
+    [".rqlite.svc", "http://rqlite-0.rqlite.svc:4001", true],
+    [".rqlite.svc", "http://rqlite.svc.evil:4001", false],
+    ["leader", "http://leader:5001", true],
+    ["leader:4001", "http://leader:4001", true],
+    ["leader:4001", "http://leader:4002", false],
+    ["LEADER:4001", "http://leader:4001", true],
+    ["leader:80", "https://leader:443", false],
+    [".0.0.1", "http://127.0.0.1:4002", false],
+    [".1", "http://10.0.0.1:4002", false],
+    [".1", "http://[::1]:4002", false],
+    ["[::1]:4002", "http://[::1]:4002", true],
+    ["[::1]", "http://[::1]:4009", true]
+  ])("redirectHosts %s lets a redirect to %s through: %s", async (entry, location, followed) => {
+    const fetchMock = routedFetch((url) =>
+      url.port === "4000" ? redirectTo(`${location}/db/query`) : undefined
+    )
+    const client = new RqliteClient({
+      host: "localhost:4000",
+      clusterDiscovery: false,
+      redirectHosts: [entry]
+    })
+
+    const result = await client.query("SELECT 1")
+
+    expect(result.ok).toBe(followed)
+    expect(callsTo(fetchMock, new URL(location).host)).toHaveLength(followed ? 1 : 0)
+  })
+
+  it.each([
+    ["not-an-array"],
+    [[""]],
+    [["http://leader:4001"]],
+    [["."]],
+    [["a/b"]],
+    [[5]],
+    [["a b"]],
+    [["leader:notaport"]]
+  ])("rejects redirectHosts and peerHosts of %j", (value) => {
+    for (const field of ["redirectHosts", "peerHosts"]) {
+      const config = { host: "localhost:4001", [field]: value } as unknown as RqliteConfig
+      expect(() => new RqliteClient(config)).toThrow(ConfigError)
+    }
   })
 })
