@@ -114,11 +114,18 @@ export class RqliteClient implements RqliteClientLike {
   private peers: string[]
   /** The configured host and seeds, in order; kept in the peer list through every discovery. */
   private readonly seeds: string[]
+  /**
+   * Origin (`scheme://host:port`, default port written out) of every node a leader redirect may go
+   * to: the seeds and every node a seed's `/nodes` reported.
+   */
+  private knownHosts: Set<string>
+  private readonly redirectHosts: readonly string[]
+  private readonly peerHosts: readonly string[] | undefined
   private _destroyed = false
-  /** Whether a `/nodes` call is running; at most one runs at a time. */
-  private discoveryInFlight = false
-  /** When the last `/nodes` call started, in epoch milliseconds; 0 before the first. */
-  private lastDiscoveryAt = 0
+  /** The running `/nodes` call, if any; at most one runs at a time. */
+  private discoveryRun: Promise<boolean> | undefined
+  /** When the last `/nodes` call started, in epoch milliseconds. */
+  private lastDiscoveryAt = Number.NEGATIVE_INFINITY
   /** When the next scheduled `/nodes` call is due, in epoch milliseconds. */
   private nextDiscoveryAt = 0
   /** Discovery failures in a row, for backoff. */
@@ -149,6 +156,9 @@ export class RqliteClient implements RqliteClientLike {
     this.parse = config.bigints === true ? parseLosslessJson : undefined
     this.peers = buildPeerList(scheme, config.host, config.hosts, this.allowedSchemes)
     this.seeds = [...this.peers]
+    this.knownHosts = new Set(this.peers.map(originOf))
+    this.redirectHosts = config.redirectHosts ?? []
+    this.peerHosts = config.peerHosts
     this.discoveryRefreshMs = config.discoveryRefreshMs ?? DEFAULT_DISCOVERY_REFRESH_MS
   }
 
@@ -563,11 +573,11 @@ export class RqliteClient implements RqliteClientLike {
    * first success, every `discoveryRefreshMs` after that, sooner after a failed refresh (with
    * backoff), and right after a request had to fail over to another peer. Following a leader
    * redirect is not a failover.
-   * @param baseUrl the node that just answered
+   * @param peer the peer-list node that served the request, never a redirect target
    * @param failedOver whether the request had to move past the primary to another peer
    */
-  private maybeDiscover(baseUrl: string, failedOver: boolean): void {
-    if (!this.clusterDiscovery || this.discoveryInFlight || this._destroyed) {
+  private maybeDiscover(peer: string, failedOver: boolean): void {
+    if (!this.clusterDiscovery || this.discoveryRun !== undefined || this._destroyed) {
       return
     }
     const now = Date.now()
@@ -577,10 +587,18 @@ export class RqliteClient implements RqliteClientLike {
     if (!due) {
       return
     }
-    this.discoveryInFlight = true
-    this.lastDiscoveryAt = now
-    // Discovery is best effort: any failure keeps the current peer list.
-    this.discoverPeers(baseUrl)
+    this.startDiscovery(peer).catch(() => undefined)
+  }
+
+  /**
+   * Run one `/nodes` call against `peer` and schedule the next. Discovery is best effort: any
+   * failure keeps the current peer list.
+   * @param peer the peer-list node to ask
+   * @returns whether the peers were adopted
+   */
+  private async startDiscovery(peer: string): Promise<boolean> {
+    this.lastDiscoveryAt = Date.now()
+    const run = this.discoverFrom(peer)
       .catch(() => false)
       .then((adopted) => {
         if (adopted) {
@@ -591,20 +609,80 @@ export class RqliteClient implements RqliteClientLike {
           const backoff = FAILED_DISCOVERY_BASE_MS * 2 ** (this.discoveryFailures - 1)
           this.nextDiscoveryAt = Date.now() + Math.min(backoff, this.discoveryRefreshMs)
         }
+        return adopted
       })
       .finally(() => {
-        this.discoveryInFlight = false
+        this.discoveryRun = undefined
       })
-      .catch(() => undefined)
+    this.discoveryRun = run
+    return run
   }
 
   /**
-   * Read `/nodes` from `baseUrl` and adopt its reachable API addresses as peers. Credentials come
-   * through the auth provider, like any request, and a 401 re-authenticates once.
-   * @param baseUrl the node that just answered a request
+   * Read `/nodes` from a seed: the one that served the request, or after a failover each seed in
+   * order. Only when no seed answers does the serving peer's answer count, and then it can only
+   * drop or reorder nodes the client already knows.
+   * @param peer the peer-list node that served the request
+   * @returns whether a peer list was adopted
    */
-  private async discoverPeers(baseUrl: string): Promise<boolean> {
-    const url = buildUrl(baseUrl, "/nodes")
+  private async discoverFrom(peer: string): Promise<boolean> {
+    const isSeed = this.seeds.includes(peer)
+    for (const seed of isSeed ? [peer] : this.seeds) {
+      if (await this.discoverPeers(seed, true).catch(() => false)) {
+        return true
+      }
+    }
+    return !isSeed && (await this.discoverPeers(peer, false).catch(() => false))
+  }
+
+  /**
+   * Re-read `/nodes` before refusing a redirect to a host the client doesn't know yet, as on a
+   * first write before discovery has run. Joins a call already running, and runs a new one at most
+   * once a second and not before a failed one's backoff ends.
+   * @param peer the peer-list node whose request was redirected
+   */
+  private async rediscover(peer: string): Promise<void> {
+    if (!this.clusterDiscovery) {
+      return
+    }
+    if (this.discoveryRun !== undefined) {
+      await this.discoveryRun
+      return
+    }
+    const now = Date.now()
+    const backingOff = this.discoveryFailures > 0 && now < this.nextDiscoveryAt
+    if (backingOff || now - this.lastDiscoveryAt < FAILOVER_DISCOVERY_GAP_MS) {
+      return
+    }
+    await this.startDiscovery(peer)
+  }
+
+  /**
+   * Whether a redirect may go to `url`: a peer, a discovered node, or a `redirectHosts` match.
+   * @param url the redirect target
+   * @returns true when the target is known
+   */
+  private isKnownHost(url: URL): boolean {
+    return this.knownHosts.has(originOf(url.href)) || matchesHost(url, this.redirectHosts)
+  }
+
+  /**
+   * Whether a discovered or filtered peer passes the `peerHosts` policy.
+   * @param baseUrl the peer's base URL
+   * @returns true when no policy is set or the peer matches it
+   */
+  private allowsPeerHost(baseUrl: string): boolean {
+    return this.peerHosts === undefined || matchesHost(new URL(baseUrl), this.peerHosts)
+  }
+
+  /**
+   * Read `/nodes` from `peer` and adopt its reachable API addresses as peers. Credentials come
+   * through the auth provider, like any request, and a 401 re-authenticates once.
+   * @param peer a node in the peer list, never a redirect target
+   * @param trusted whether `peer` is a seed, whose answer may add nodes
+   */
+  private async discoverPeers(peer: string, trusted: boolean): Promise<boolean> {
+    const url = buildUrl(peer, "/nodes")
     const provider = this.authProvider
     let auth = provider === undefined ? this.staticAuthHeader : await this.authorization(provider)
 
@@ -635,7 +713,7 @@ export class RqliteClient implements RqliteClientLike {
           return false
         }
         const read = await readJson(response, this.maxResponseBytes, this.parse)
-        return read.ok && this.adoptPeers(read.value)
+        return read.ok && this.adoptPeers(read.value, trusted)
       }
     } finally {
       clearTimeout(timeoutId)
@@ -645,25 +723,52 @@ export class RqliteClient implements RqliteClientLike {
 
   /**
    * Set the peer list to the primary, then the reachable nodes in a `/nodes` body (ordered by
-   * `peerFilter` when set), then any configured seeds not already listed.
+   * `peerFilter` when set), then any configured seeds not already listed. Every node that passes
+   * the scheme and `peerHosts` policy, reachable or filtered out or not, becomes a redirect target.
+   * An answer from a peer that isn't a seed only keeps nodes the client already knows.
    * @param body the parsed `/nodes` body
+   * @param trusted whether the answer came from a seed
    * @returns false when the body is malformed, which leaves the peers as they are
    */
-  private adoptPeers(body: unknown): boolean {
+  private adoptPeers(body: unknown, trusted: boolean): boolean {
     const nodes = parseNodesResponse(body)
     if (nodes === undefined) {
       return false
     }
     const scheme = this.config.tls === true ? "https" : "http"
-    const candidates = nodes
-      .flatMap((n) =>
-        n.reachable && n.apiAddr !== undefined && n.apiAddr.length > 0 ? [n.apiAddr] : []
-      )
-      .map((apiAddr) => normaliseBaseUrl(apiAddr, scheme))
-    const discovered = candidates.filter((u) => hasAllowedScheme(u, this.allowedSchemes))
-    const skipped = candidates.filter((u) => !discovered.includes(u))
-    if (skipped.length > 0) {
-      this.logger.warn("peer_skipped_insecure_scheme", { peers: skipped })
+    const known: string[] = []
+    const discovered: string[] = []
+    const insecure: string[] = []
+    const offHost: string[] = []
+    for (const node of nodes) {
+      if (node.apiAddr === undefined || node.apiAddr.length === 0) {
+        continue
+      }
+      const url = normaliseBaseUrl(node.apiAddr, scheme)
+      const skipped = !hasAllowedScheme(url, this.allowedSchemes)
+        ? insecure
+        : !this.allowsPeerHost(url)
+          ? offHost
+          : undefined
+      if (!trusted && !this.isKnownHost(new URL(url))) {
+        continue
+      }
+      if (skipped !== undefined) {
+        if (node.reachable) {
+          skipped.push(url)
+        }
+        continue
+      }
+      known.push(url)
+      if (node.reachable) {
+        discovered.push(url)
+      }
+    }
+    if (insecure.length > 0) {
+      this.logger.warn("peer_skipped_insecure_scheme", { peers: insecure })
+    }
+    if (offHost.length > 0) {
+      this.logger.warn("peer_skipped_host", { peers: offHost })
     }
     const ordered = this.filterPeers(discovered)
     const primary = this.baseUrl
@@ -674,12 +779,16 @@ export class RqliteClient implements RqliteClientLike {
       }
     }
     this.peers = merged
+    if (trusted) {
+      this.knownHosts = new Set([...merged, ...known].map(originOf))
+    }
     return true
   }
 
   /**
    * Apply `peerFilter` to discovered peers, keeping only entries that parse as a base URL the
-   * client allows (so a filter can't add a plaintext peer to a tls client). A filter that throws
+   * client allows (so a filter can't add a plaintext peer to a tls client, or one outside
+   * `peerHosts`). A filter that throws
    * leaves the discovered peers as they were.
    * @param discovered the reachable, allowed peers `/nodes` reported
    * @returns the peers to rotate through after the primary, in order
@@ -704,7 +813,11 @@ export class RqliteClient implements RqliteClientLike {
     const rejected: unknown[] = []
     for (const peer of returned) {
       const url = typeof peer === "string" ? parseBaseUrl(peer) : undefined
-      if (url !== undefined && hasAllowedScheme(url, this.allowedSchemes)) {
+      if (
+        url !== undefined &&
+        hasAllowedScheme(url, this.allowedSchemes) &&
+        this.allowsPeerHost(url)
+      ) {
         kept.push(url)
       } else {
         rejected.push(peer)
@@ -783,11 +896,17 @@ export class RqliteClient implements RqliteClientLike {
   }
 
   /**
-   * Check for a redirect response and validate the Location header.
+   * Check for a redirect response and validate the Location header: its scheme, and that its host
+   * is a known node (re-reading `/nodes` once when it isn't). A redirect's body is discarded.
    * Returns `ok(url)` for a valid redirect, `err(...)` for a disallowed one,
    * or `undefined` if not a redirect.
+   * @param response the response to check
+   * @param peer the peer-list node the request started on
    */
-  private maybeRedirect(response: Response): Result<string, ClientError> | undefined {
+  private async maybeRedirect(
+    response: Response,
+    peer: string
+  ): Promise<Result<string, ClientError> | undefined> {
     if (!this.followRedirects) {
       return undefined
     }
@@ -798,9 +917,17 @@ export class RqliteClient implements RqliteClientLike {
     if (location === null) {
       return undefined
     }
+    await discard(response)
     const validated = validateRedirectUrl(location, this.allowedSchemes)
     if (validated === undefined) {
       return err(new ConnectionError("redirect to disallowed URL", { url: location }))
+    }
+    const target = new URL(validated)
+    if (!this.isKnownHost(target)) {
+      await this.rediscover(peer)
+      if (!this.isKnownHost(target)) {
+        return err(new ConnectionError("redirect to unknown host", { url: location }))
+      }
     }
     return ok(validated)
   }
@@ -837,7 +964,8 @@ export class RqliteClient implements RqliteClientLike {
     let reauthed = false
 
     while (attemptCount <= this.maxRetries && redirects <= this.maxRedirects) {
-      const baseUrl = redirectUrl ?? peers[peerIndex % peers.length]
+      const peer = peers[peerIndex % peers.length]
+      const baseUrl = redirectUrl ?? peer
       const url = buildUrl(baseUrl, options.path, options.params)
 
       // Rebuilt per attempt so a refreshed credential never rewrites an earlier request.
@@ -867,9 +995,8 @@ export class RqliteClient implements RqliteClientLike {
         })
 
         // Handle leader redirects (301/307)
-        const redirectResult = this.maybeRedirect(response)
+        const redirectResult = await this.maybeRedirect(response, peer)
         if (redirectResult !== undefined) {
-          await discard(response)
           if (!redirectResult.ok) {
             return redirectResult
           }
@@ -893,7 +1020,7 @@ export class RqliteClient implements RqliteClientLike {
         // On success, refresh the peer list in the background when it's due.
         if (result.ok) {
           redirectUrl = undefined
-          this.maybeDiscover(baseUrl, peerIndex > 0)
+          this.maybeDiscover(peer, peerIndex > 0)
         }
 
         return result
@@ -960,7 +1087,8 @@ export class RqliteClient implements RqliteClientLike {
     let reauthed = false
 
     while (attemptCount <= this.maxRetries && redirects <= this.maxRedirects) {
-      const baseUrl = redirectUrl ?? peers[peerIndex % peers.length]
+      const peer = peers[peerIndex % peers.length]
+      const baseUrl = redirectUrl ?? peer
       const url = buildUrl(baseUrl, path, params)
 
       // Rebuilt per attempt so a refreshed credential never rewrites an earlier request.
@@ -989,9 +1117,8 @@ export class RqliteClient implements RqliteClientLike {
         })
 
         // Handle leader redirects
-        const redirectResult = this.maybeRedirect(response)
+        const redirectResult = await this.maybeRedirect(response, peer)
         if (redirectResult !== undefined) {
-          await discard(response)
           if (!redirectResult.ok) {
             return redirectResult
           }
@@ -1116,7 +1243,6 @@ function normaliseBaseUrl(apiAddr: string, scheme: string): string {
   return `${scheme}://${apiAddr}`
 }
 
-/** Whether a base URL's scheme is one the client may send requests over. */
 /** A host and its port, as `host:port`, `[v6]:port` or a name. */
 const HOST_PORT = /^(?:\[[0-9a-fA-F:.]+\]|[^\s:/?#[\]@]+):(\d{1,5})$/
 
@@ -1177,6 +1303,8 @@ function validateConfig(config: RqliteConfig): void {
   for (const [i, seed] of (config.hosts ?? []).entries()) {
     hostPortOf(seed, `hosts[${String(i)}]`)
   }
+  validateHostList(config.redirectHosts, "redirectHosts")
+  validateHostList(config.peerHosts, "peerHosts")
   const positive = {
     timeoutMs: config.timeoutMs,
     maxResponseBytes: config.maxResponseBytes,
@@ -1217,8 +1345,81 @@ function parseBaseUrl(value: string): string | undefined {
   }
 }
 
+/** Whether a base URL's scheme is one the client may send requests over. */
 function hasAllowedScheme(baseUrl: string, allowedSchemes: Set<string>): boolean {
   return allowedSchemes.has(new URL(baseUrl).protocol)
+}
+
+/**
+ * The origin of a URL with its port always written out, so `http://node:80` and
+ * `https://node:443` stay distinct.
+ * @param href the URL
+ * @returns `scheme://hostname:port`
+ */
+function originOf(href: string): string {
+  const url = new URL(href)
+  const port = url.port === "" ? (url.protocol === "https:" ? "443" : "80") : url.port
+  return `${url.protocol}//${url.hostname}:${port}`
+}
+
+/** Whether a URL hostname is an IPv4 or IPv6 literal, which a `.domain` entry never matches. */
+function isIpLiteral(hostname: string): boolean {
+  return hostname.startsWith("[") || /^\d+\.\d+\.\d+\.\d+$/.test(hostname)
+}
+
+/**
+ * Whether a URL's host matches a `redirectHosts` or `peerHosts` entry: `.domain` matches any host
+ * under the domain, `host:port` that host and port, and a bare host that host on any port.
+ * @param url the URL to check
+ * @param entries the allowlist
+ * @returns true when an entry matches
+ */
+function matchesHost(url: URL, entries: readonly string[]): boolean {
+  const { hostname } = url
+  const port = Number(originOf(url.href).split(":").at(-1))
+  return entries.some((entry) => {
+    if (entry.startsWith(".")) {
+      return !isIpLiteral(hostname) && hostname.endsWith(entry.toLowerCase())
+    }
+    const match = HOST_PORT.exec(entry)
+    const name = match === null ? entry : entry.slice(0, entry.length - match[1].length - 1)
+    return (
+      new URL(`http://${name}`).hostname === hostname &&
+      (match === null || Number(match[1]) === port)
+    )
+  })
+}
+
+/**
+ * Check a `redirectHosts` or `peerHosts` list: each entry a `host`, `host:port` or `.domain`.
+ * @param entries the configured list
+ * @param field the config field, named in the error
+ * @throws {ConfigError} naming the first entry that isn't one
+ */
+function validateHostList(entries: unknown, field: string): void {
+  if (entries === undefined) {
+    return
+  }
+  if (!Array.isArray(entries)) {
+    throw new ConfigError(`${field} must be an array of hosts`)
+  }
+  for (const [i, entry] of (entries as unknown[]).entries()) {
+    const bare = typeof entry === "string" && entry.startsWith(".") ? entry.slice(1) : entry
+    if (typeof bare !== "string" || bare === "" || /[\s/?#@\\]/.test(bare) || !parsesAsHost(bare)) {
+      throw new ConfigError(
+        `${field}[${String(i)}] ${JSON.stringify(entry)} must be host, host:port or .domain`
+      )
+    }
+  }
+}
+
+/** Whether `value` parses as the host part of an http URL. */
+function parsesAsHost(value: string): boolean {
+  try {
+    return new URL(`http://${value}`).host !== ""
+  } catch {
+    return false
+  }
 }
 
 /**

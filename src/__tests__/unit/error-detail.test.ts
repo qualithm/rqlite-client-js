@@ -20,6 +20,7 @@ function createClient(extra: { timeoutMs?: number; maxRedirects?: number } = {})
   return new RqliteClient({
     host: "localhost:4001",
     clusterDiscovery: false,
+    redirectHosts: ["localhost:4003"],
     maxRetries: 0,
     ...extra
   })
