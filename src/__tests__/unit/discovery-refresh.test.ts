@@ -41,7 +41,7 @@ function peersOf(client: RqliteClient): string[] {
 /** Wait until no discovery is running. */
 async function settled(client: RqliteClient): Promise<void> {
   await vi.waitFor(() => {
-    expect((client as unknown as { discoveryInFlight: boolean }).discoveryInFlight).toBe(false)
+    expect((client as unknown as { discoveryRun: unknown }).discoveryRun).toBeUndefined()
   })
 }
 
@@ -153,12 +153,12 @@ describe("discovery refresh", () => {
     let primaryDown = false
     const fetchMock = vi.fn(async (url: string) => {
       const parsed = new URL(url)
+      if (primaryDown && parsed.port === "4001") {
+        return Promise.reject(new TypeError("fetch failed"))
+      }
       if (parsed.pathname === "/nodes") {
         const body = { "1": node(4001), "3": node(4003) }
         return Promise.resolve(new Response(JSON.stringify(body)))
-      }
-      if (primaryDown && parsed.port === "4001") {
-        return Promise.reject(new TypeError("fetch failed"))
       }
       return Promise.resolve(new Response(ROWS))
     })
@@ -177,9 +177,13 @@ describe("discovery refresh", () => {
     expect((await client.query("SELECT 1")).ok).toBe(true)
 
     await vi.waitFor(() => {
-      expect(nodesCalls(fetchMock)).toBe(2)
+      expect(nodesCalls(fetchMock)).toBe(3)
     })
-    expect(String(fetchMock.mock.calls.at(-1)?.[0])).toBe("http://localhost:4003/nodes")
+    const nodesUrls = fetchMock.mock.calls.map((c) => c[0]).filter((u) => u.endsWith("/nodes"))
+    expect(nodesUrls.slice(1)).toEqual([
+      "http://localhost:4001/nodes",
+      "http://localhost:4003/nodes"
+    ])
   })
 
   it.each([0, -1, Number.NaN])("rejects a discoveryRefreshMs of %d", (value) => {

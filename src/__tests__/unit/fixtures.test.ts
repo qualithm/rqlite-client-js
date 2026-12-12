@@ -161,7 +161,7 @@ describe("fixture-based tests", () => {
         getFixture("errors", "leaderRedirect"),
         getFixture("execute", "insertRow")
       ])
-      const client = createClient()
+      const client = createClient({ hosts: ["leader-node:4001"] })
 
       const result = await client.execute("INSERT INTO foo VALUES(1)")
 
