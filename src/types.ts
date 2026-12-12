@@ -89,8 +89,32 @@ export type RqliteConfig = {
   consistencyLevel?: ConsistencyLevel
   /** Default freshness options for stale reads, sent only when a read's level is `none`. */
   freshness?: FreshnessOptions
-  /** Automatically follow leader redirects (HTTP 301/307). Defaults to `true`. */
+  /**
+   * Automatically follow leader redirects (HTTP 301/307). Defaults to `true`.
+   *
+   * A redirect carries the request's credentials and SQL, so the client follows one only to a
+   * known node (same scheme, host and port): `host`, a `hosts` seed, a node a seed's `/nodes`
+   * reported (before `peerFilter` runs), or a
+   * host in `redirectHosts`. When the target is unknown and `clusterDiscovery` is on, the client
+   * re-reads `/nodes` once and checks again; a target still unknown fails the request with
+   * `ConnectionError("redirect to unknown host")` and is sent nothing.
+   */
   followRedirects?: boolean
+  /**
+   * Extra hosts a leader redirect may go to, beyond `host`, `hosts` and discovered nodes. Each
+   * entry is a `host:port`, a bare host (any port), or a domain suffix starting with `.` (for
+   * example `".rqlite.svc.cluster.local"`: any host name under it on any port, never an IP
+   * address). Use it when the leader's advertised address is reachable but not in `/nodes` from
+   * the configured host, or with `clusterDiscovery: false` behind a Service.
+   */
+  redirectHosts?: string[]
+  /**
+   * Hosts a discovered `api_addr` must match to join the peer list or become a redirect target,
+   * in the same form as `redirectHosts`. Unset, every discovered node with an allowed scheme
+   * counts. A node that doesn't match is skipped and reported to `logger` as
+   * `peer_skipped_host`.
+   */
+  peerHosts?: string[]
   /** Maximum number of retry attempts for transient failures. Defaults to `3`. */
   maxRetries?: number
   /** Maximum number of leader redirect attempts. Defaults to `5`. */
@@ -101,7 +125,9 @@ export type RqliteConfig = {
    * Enable cluster discovery via the `/nodes` endpoint.
    *
    * When `true` (default), after a successful request the client refreshes its peer
-   * list by calling `/nodes` in the background, and again every `discoveryRefreshMs`. On
+   * list by calling `/nodes` in the background, and again every `discoveryRefreshMs`. It asks
+   * `host` or a `hosts` seed, never a leader-redirect target; after a failover with every seed
+   * down, the answering peer's reply can only drop or reorder nodes already known. On
    * later network failures the client rotates through all known peers rather than retrying a
    * single host.
    *

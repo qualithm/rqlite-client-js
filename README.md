@@ -104,6 +104,8 @@ const client = createRqliteClient({
   clusterDiscovery: true, // discover peers via /nodes after first success
   discoveryRefreshMs: 60_000, // re-read /nodes this often
   peerFilter: (peers) => peers.filter(isLocal), // keep failover in this region
+  peerHosts: [".rqlite.internal"], // discovered nodes must be under this domain
+  redirectHosts: ["leader.example:4001"], // extra hosts a leader redirect may go to
   fetch: customFetch, // custom fetch for mTLS (see examples/mtls.ts)
   logger: { warn: (event, fields) => log.warn(fields, event) }, // receives client log events
   bigints: false, // decode integers beyond 2^53 as bigint
@@ -115,16 +117,30 @@ const client = createRqliteClient({
 the port is required. `host` may carry a scheme only if it matches `tls` (`https://…` with
 `tls: true`, `http://…` without), and the client strips it. The constructor checks the config and
 throws a `ConfigError` naming the field for a malformed host, a `timeoutMs`, `maxResponseBytes` or
-`discoveryRefreshMs` that isn't a positive number, or a `maxRetries`, `maxRedirects` or
-`retryBaseDelayMs` that isn't a whole number of 0 or more.
+`discoveryRefreshMs` that isn't a positive number, a `maxRetries`, `maxRedirects` or
+`retryBaseDelayMs` that isn't a whole number of 0 or more, or a `redirectHosts` or `peerHosts` entry
+that isn't a `host`, `host:port` or `.domain`.
+
+A leader redirect carries the request's credentials and SQL, so the client follows one only to a
+known node (same scheme, host and port): `host`, a `hosts` seed, any node a seed's `/nodes` reports
+(including ones `peerFilter` leaves out of failover), or a match in `redirectHosts`. A redirect to
+any other host fails with `ConnectionError("redirect to unknown host")` and that host is sent
+nothing. With `clusterDiscovery` on, an unknown target first triggers one `/nodes` read (at most
+once a second), so the first write through a follower still reaches a leader discovery hasn't seen
+yet. With `clusterDiscovery: false` behind a Service, list the nodes' advertised addresses in
+`hosts` or `redirectHosts`. A `redirectHosts` or `peerHosts` entry is `host:port` (that port), a
+bare `host` (any port), or `.domain` (any host name under the domain, never an IP address).
 
 With `clusterDiscovery` on, the client reads `/nodes` after its first successful request and again
-every `discoveryRefreshMs`, so nodes that join or recover enter the rotation. A failed read is
-retried with backoff, and a request that had to fail over triggers a read at once. The peer list is
-`host`, then the reachable nodes `/nodes` reports (filtered and ordered by `peerFilter`, if set),
-then the `hosts` seeds. Behind a load balancer or Kubernetes Service, discovery sends failover to
-the node addresses rqlite advertises, which may be in other regions: set `clusterDiscovery: false`
-to stay on the Service, or pass a `peerFilter`.
+every `discoveryRefreshMs`, so nodes that join or recover enter the rotation. It asks `host` or a
+`hosts` seed, never a redirect target. After a failover with every seed down, it asks the peer that
+answered, whose reply can only drop or reorder nodes already known. With `peerHosts` set it skips
+any node outside it (one `peer_skipped_host` event). A failed read is retried with backoff, and a
+request that had to fail over triggers a read at once. The peer list is `host`, then the reachable
+nodes `/nodes` reports (filtered and ordered by `peerFilter`, if set), then the `hosts` seeds.
+Behind a load balancer or Kubernetes Service, discovery sends failover to the node addresses rqlite
+advertises, which may be in other regions: set `clusterDiscovery: false` to stay on the Service, or
+pass a `peerFilter`.
 
 Seeds in `hosts` are tried on failover whether or not `clusterDiscovery` is on. With `tls: true`,
 every peer must be `https`: a seed written as `http://…` throws a `ConfigError` when the client is
