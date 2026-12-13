@@ -57,7 +57,7 @@ jobs:
               - '.github/workflows/ci.yaml'
       - id: tier
         run: |
-          if [[ "${{ github.base_ref }}" == "main" ]]; then
+          if [[ "${GITHUB_BASE_REF:-}" == "main" ]]; then
             echo "is-main=true" >> "$GITHUB_OUTPUT"
           else
             echo "is-main=false" >> "$GITHUB_OUTPUT"
@@ -166,15 +166,41 @@ jobs:
           retention-days: 3
       # Every image reference in the repo must match the vendored dx registry.
       # Here so it runs on every event, docs included (a README can carry an
-      # image reference too) without a job of its own (qualithm/pm#3010). A
-      # repo with no vendored registry references no container image and skips.
+      # image reference too) without a job of its own (qualithm/pm#3010). It
+      # runs the base's tool over the change's registry, whose every image entry
+      # must be pinned by digest. A repo whose base has no vendored registry
+      # references no container image and skips.
       - name: Check image pins against the vendored dx registry
+        env:
+          # A PR or merge group runs its base's tool, the HEAD only as data, so
+          # a change that deletes or edits the tool can't pass itself.
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
-          if [ ! -f .github/images/images.config ]; then
+          base=${BASE_SHA:-HEAD}
+          git cat-file -e "$base^{commit}" 2>/dev/null ||
+            git fetch --no-tags --depth=1 origin "$base"
+          if ! git cat-file -e "$base:.github/images/images.config" 2>/dev/null; then
             echo "no vendored registry: repo references no container image; skipping"
             exit 0
           fi
-          .github/images/images check --config .github/images/images.config .
+          if [ ! -f .github/images/images.config ]; then
+            echo "::error file=.github/images/images.config::this change deletes the vendored registry the base carries; restore it with dx images sync"
+            exit 1
+          fi
+          # The check reads the change's own registry, so a sync PR's new pins
+          # pass; every image entry in it must still be pinned by digest, so a
+          # change can't bless an unpinned image.
+          unpinned=$(grep -vE '^[[:space:]]*(#|$)|^allow ' .github/images/images.config |
+            awk '{print $1}' |
+            grep -vE '^[^[:space:]@]+:[^[:space:]@/]+@sha256:[0-9a-f]{64}$' || true)
+          if [ -n "$unpinned" ]; then
+            echo "::error file=.github/images/images.config::the registry lists images not pinned by digest:"
+            echo "$unpinned"
+            exit 1
+          fi
+          git show "$base:.github/images/images" > "$RUNNER_TEMP/images"
+          chmod +x "$RUNNER_TEMP/images"
+          "$RUNNER_TEMP/images" check --config .github/images/images.config .
 
   # Format, lint and type check run as steps of one job.
   # The job runs on every PR, docs included: prettier checks Markdown and
