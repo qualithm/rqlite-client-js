@@ -8,6 +8,10 @@ on:
     branches: [main, test]
   pull_request:
     branches: [test, main]
+    # A base change fires edited, so the guard reruns on a retargeted PR instead of
+    # leaving the head SHA's earlier pass standing. It reruns on every edit: skipping
+    # title or body edits would record a pass over an earlier failure.
+    types: [opened, synchronize, reopened, edited]
   # A missed push run leaves test/development behind main until the next
   # promotion goes DIRTY. The daily run executes on the default branch, so it
   # takes the main path below and realigns whatever a missed push left behind.
@@ -21,7 +25,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   guard:
