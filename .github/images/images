@@ -28,7 +28,9 @@ It reads:
                                              repository/tag pins in values files
                                              that no combination renders
   workflows and actions                      container, services.*.image,
-                                             docker:// uses
+                                             docker:// uses, and docker run of a
+                                             variable a workflow, job or step
+                                             env: sets
   other YAML                                 `image:` lines
   code (.ts .tsx .js .mjs .go .rs .py)       quoted image references
   Markdown code fences                       docker run/pull/create, FROM, image:
@@ -75,7 +77,7 @@ CODES = {
     "tag-missing", "tag-moves", "unreachable", "no-arm64", "tag-rebuilt",
 }
 
-NAME = r"(?P<name>[a-z0-9]+(?:[._-][a-z0-9]+)*(?::[0-9]+)?(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*)"
+NAME = r"(?P<name>[a-z0-9]+(?:[._-][a-z0-9]+)*(?::[0-9]+(?=/))?(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*)"
 TAG = r"(?P<tag>[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})"
 PINNED_RE = re.compile(rf"^{NAME}:{TAG}@(?P<digest>sha256:[0-9a-f]{{64}})$")
 TAGGED_RE = re.compile(rf"^{NAME}:{TAG}$")
@@ -205,6 +207,15 @@ DOCKER_BOOL_FLAGS = {
 }
 QUOTED_RE = re.compile(r"""(["'`])([^"'`\s]{3,300})\1""")
 AZ_RE = re.compile(r"^[a-z]{2}-[a-z]{3}-[a-z]$")
+# An image position in code: the value of an image key (image, k6Image, base_image, K6_IMAGE),
+# which a manifest builder's argument object also is, or the default an --*-image flag falls
+# back to (values["k6-image"] ?? "<image>", add_argument("--k6-image", default="<image>")).
+IMAGE_KEY_RE = re.compile(
+    r"""(?:^|[^A-Za-z0-9_])(?:[iI]mage|IMAGE|[A-Za-z0-9_]*(?:[a-z0-9]Image|_image|_IMAGE))["'`]?\s*(?::=|=>|:|(?<![=!<>])=)\s*$"""
+)
+IMAGE_FLAG_RE = re.compile(
+    r"""["'`](?:--)?[a-z0-9][a-z0-9-]*-image["'`]\]?\s*(?:\?\?|\|\||,[^"'`]*)\s*$"""
+)
 # A picture or video file named by an image: key (a post's attachment, say),
 # never a container.
 MEDIA_FILE_RE = re.compile(r"\.(?:png|jpe?g|gif|webp|avif|svg|mp4|webm|mov)$", re.I)
@@ -415,14 +426,11 @@ def platform_stage(raw: str, env: dict[str, str], stages: set[str]) -> bool:
     return True
 
 
-def scan_dockerfile(repo: str, rel: str, text: str) -> list[Reference]:
-    out = []
-    env: dict[str, str] = {}
-    stages: set[str] = set()
+def logical_lines(text: str) -> list[tuple[int, str]]:
+    """Lines with `\\` continuations joined, each with the line it starts on."""
     logical: list[tuple[int, str]] = []
     pending, start = "", 0
-    physical = text.splitlines()
-    for n, raw in enumerate(physical, 1):
+    for n, raw in enumerate(text.splitlines(), 1):
         if not pending:
             start = n
         stripped = raw.rstrip()
@@ -431,7 +439,15 @@ def scan_dockerfile(repo: str, rel: str, text: str) -> list[Reference]:
             continue
         logical.append((start, pending + stripped))
         pending = ""
-    for n, line in logical:
+    return logical
+
+
+def scan_dockerfile(repo: str, rel: str, text: str) -> list[Reference]:
+    out = []
+    env: dict[str, str] = {}
+    stages: set[str] = set()
+    physical = text.splitlines()
+    for n, line in logical_lines(text):
         words = line.split()
         if not words:
             continue
@@ -481,7 +497,12 @@ def scan_compose(repo: str, rel: str, path: str, text: str) -> list[Reference]:
     return out
 
 
-def scan_workflow(repo: str, rel: str, path: str, text: str) -> list[Reference]:
+def string_env(node: object) -> dict[str, str]:
+    """A workflow, job or step `env:` map's string values."""
+    return {k: v for k, v in node.items() if isinstance(v, str)} if isinstance(node, dict) else {}
+
+
+def scan_workflow(repo: str, rel: str, path: str, text: str, known: set[str] = frozenset()) -> list[Reference]:
     out = []
     line_of = line_finder(text)
 
@@ -508,9 +529,32 @@ def scan_workflow(repo: str, rel: str, path: str, text: str) -> list[Reference]:
                 uses = step.get("uses") if isinstance(step, dict) else None
                 if isinstance(uses, str) and uses.startswith("docker://"):
                     add(uses[len("docker://") :])
+                run = step.get("run") if isinstance(step, dict) else None
+                if isinstance(run, str):
+                    env = {**string_env(doc.get("env")), **string_env(job.get("env")), **string_env(step.get("env"))}
+                    for image in env_run_images(run, env, known):
+                        add(image)
         image = ((doc.get("runs") or {}).get("image")) if isinstance(doc.get("runs"), dict) else None
         if isinstance(image, str) and image.startswith("docker://"):
             add(image[len("docker://") :])
+    return out
+
+
+def env_run_images(run: str, env: dict[str, str], known: set[str]) -> list[str]:
+    """Images a step's script runs through a variable its workflow, job or step `env:` sets
+    (docker run "${ZAP_IMAGE}"): the pin lives in the `env:` value. As for a shell assignment,
+    the value must be unmistakably an image or carry a digest; a variable no `env:` sets, or one
+    naming a local build (app:smoke), is an image under test, never a pull."""
+    out = []
+    for _, line in logical_lines(run):
+        m = DOCKER_CMD_RE.search(line)
+        raw = docker_cmd_image(m["args"]) if m else None
+        if not raw or "$" not in raw or "${{" in raw:
+            continue
+        image = substitute(raw, env)
+        im = IMAGE_RE.match(image) if image and "$" not in image else None
+        if im and (im["digest"] or looks_like_image(image, known)):
+            out.append(image)
     return out
 
 
@@ -523,11 +567,24 @@ def scan_yaml_lines(repo: str, rel: str, text: str) -> list[Reference]:
     return out
 
 
+def in_image_position(s: str, line: str, start: int) -> bool:
+    """True for a Docker Hub short name (namespace/name, no registry host) with a tag or digest
+    in an image position, so an unregistered one such as grafana/k6:2.3.0 is still checked."""
+    m = IMAGE_RE.match(s)
+    if not m or not (m["tag"] or m["digest"]):
+        return False
+    host, _, rest = m["name"].partition("/")
+    if not rest or "." in host or ":" in host or host == "localhost":
+        return False
+    prefix = line[:start]
+    return bool(IMAGE_KEY_RE.search(prefix) or IMAGE_FLAG_RE.search(prefix))
+
+
 def scan_code(repo: str, rel: str, text: str, known: set[str]) -> list[Reference]:
     out = []
     for n, line in enumerate(text.splitlines(), 1):
         for m in QUOTED_RE.finditer(line):
-            if looks_like_image(m.group(2), known):
+            if looks_like_image(m.group(2), known) or in_image_position(m.group(2), line, m.start()):
                 out.append(Reference(repo, rel, n, m.group(2)))
     return out
 
@@ -568,9 +625,10 @@ def scan_commands(repo: str, rel: str, text: str, markdown: bool, known: set[str
         m = DOCKER_CMD_RE.search(line)
         if m:
             image = docker_cmd_image(m["args"])
-            # A variable here is a freshly built image under test, never a pull.
-            # A bare word (prose such as "docker run outside a fence") is not an
-            # image: it needs a tag, a digest, a path or a registered name.
+            # A variable here is a freshly built image under test, never a pull
+            # (scan_workflow resolves one a workflow `env:` sets). A bare word
+            # (prose such as "docker run outside a fence") is not an image: it
+            # needs a tag, a digest, a path or a registered name.
             im = IMAGE_RE.match(image) if image and "$" not in image else None
             if im and (im["tag"] or im["digest"] or "/" in image or normalize(im["name"]) in known):
                 out.append(Reference(repo, rel, n, image))
@@ -813,7 +871,7 @@ def scan_repo(
             if COMPOSE_RE.search(rel):
                 refs += scan_compose(repo, rel, path, text)
             elif WORKFLOW_RE.match(rel):
-                refs += scan_workflow(repo, rel, path, text)
+                refs += scan_workflow(repo, rel, path, text, known)
                 refs += scan_commands(repo, rel, text, markdown=False, known=known)
             else:
                 refs += scan_yaml_lines(repo, rel, text)
