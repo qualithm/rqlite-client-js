@@ -733,10 +733,11 @@ async function client(env) {
     ...baseUrl === undefined || baseUrl === "" ? {} : { baseUrl }
   });
 }
-async function vendoredDecisions(dir) {
+async function vendoredDecisions(dir, override) {
+  const path = override === undefined || override === "" ? join(dir, VENDORED_DECISIONS) : override;
   let reason;
   try {
-    const list = await readDecisionList(join(dir, VENDORED_DECISIONS));
+    const list = await readDecisionList(path);
     if (list.ok) {
       return list.decisions;
     }
@@ -756,7 +757,7 @@ async function checkCitations(base, repo, env) {
   }
   const name = repo.split("/").at(-1) ?? repo;
   const dir = env.GITHUB_WORKSPACE ?? process.cwd();
-  const citations = await scanAddedCitations(name, dir, base, await vendoredDecisions(dir));
+  const citations = await scanAddedCitations(name, dir, base, await vendoredDecisions(dir, env.QUALITHM_DECISIONS_FILE));
   for (const c of citations) {
     process.stdout.write(`::error file=${c.path},line=${String(c.line)}::cites a Decision; state the rule in words or point at code
 `);
