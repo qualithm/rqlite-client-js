@@ -13,8 +13,8 @@ dependencies — uses native `fetch`.
 - **Batch operations** — multiple statements in a single HTTP call
 - **Transactions** — atomic multi-statement execution
 - **Unified requests** — mixed read/write batches via `/db/request`
-- **Consistency levels** — `none`, `weak`, `strong`
-- **Freshness control** — bounded staleness for `none` consistency reads
+- **Consistency levels** — `none`, `weak`, `linearizable`, `strong`, `auto`
+- **Freshness control** — bounded staleness for `none` and `auto` reads
 - **Leader redirect** — automatic 301/307 redirect following
 - **Cluster discovery** — automatic peer discovery via `/nodes`; reads fail over to the next peer,
   and a peer that is down is passed over
@@ -251,6 +251,11 @@ or IDs: rqlite hasn't run it yet, and only logs a statement that fails later. If
 the server's limit, just under the request timeout, the write is still queued: the call returns a
 `QueryError` with `outcomeUnknown` set, so don't send it again blindly.
 
+A queued write can't be a transaction: rqlite ignores `transaction` on one, and batches its
+statements with other callers', applied together or one by one as the server's `-write-queue-tx`
+flag says. The client refuses `queue` with `transaction: true`, sending nothing. Leave `queue` out
+when the statements must all apply or none.
+
 #### Partial Batches
 
 Without `transaction: true`, rqlite runs every statement in a batch and applies each one that
@@ -370,10 +375,10 @@ if (result.ok) {
 // Parameterised query (see Strings above for the one kind of text a parameter can't carry)
 const row = await client.query("SELECT * FROM foo WHERE id = ?", [1])
 
-// With consistency level
-const strong = await client.query("SELECT * FROM foo", undefined, { level: "strong" })
+// With consistency level: "linearizable" sees every write acknowledged before the read
+const current = await client.query("SELECT * FROM foo", undefined, { level: "linearizable" })
 
-// Freshness bounds a stale read; it applies only at "none", and the leader ignores it
+// Freshness bounds a stale read; it applies only at "none" and "auto", and the leader ignores it
 const fresh = await client.query("SELECT * FROM foo", undefined, {
   level: "none",
   freshness: { freshness: "1s", freshnessStrict: true }
@@ -385,6 +390,19 @@ const results = await client.queryBatch([
   ["SELECT COUNT(*) FROM foo"]
 ])
 ```
+
+#### Consistency Levels
+
+| Level            | Read from                                        | Sees                                             | Cost                                |
+| ---------------- | ------------------------------------------------ | ------------------------------------------------ | ----------------------------------- |
+| `"none"`         | the node's own copy                              | possibly stale data, bounded by `freshness`      | least                               |
+| `"weak"`         | the leader's copy (rqlite's default)             | the latest, except briefly after a leader change | a hop to the leader                 |
+| `"linearizable"` | the leader, once a quorum confirms it leads      | every write acknowledged before the read         | a round trip between nodes          |
+| `"strong"`       | the leader, through the Raft log                 | every write acknowledged before the read         | a log write on a quorum, every read |
+| `"auto"`         | `"none"` on a read-only node, `"weak"` on others | as that level                                    | as that level                       |
+
+To read your own writes, use `"linearizable"`. It gives what `"strong"` does without writing to the
+Raft log on every read. Set a default for the client with `consistencyLevel`.
 
 #### Converting to Row Objects
 
@@ -408,14 +426,18 @@ names, so an unaliased `SELECT *` over a join repeats them, and `toRows()` throw
 
 #### Paginated Queries
 
-Use `queryPaginated()` to iterate over large result sets in bounded-memory pages. It appends
-` LIMIT ? OFFSET ?` to your SQL and yields pages via an async generator, so:
+Use `queryPaginated()` to iterate over large result sets in bounded-memory pages. It runs your SQL
+as a subquery with `LIMIT ? OFFSET ?` and yields pages via an async generator. The SQL may end in
+`;`, hold a `LIMIT` of its own, which the pages stay within, or be a `UNION`.
 
-- order by a unique key: without `ORDER BY`, SQLite guarantees no row order, and rows can be skipped
-  or repeated between pages
-- don't end the SQL with its own `LIMIT` or a `;`
-- for very large tables, prefer keyset pagination (`WHERE id > ? ORDER BY id LIMIT ?`), which
-  doesn't rescan the skipped rows
+- Order by a unique key: without `ORDER BY`, SQLite guarantees no row order, and rows can be skipped
+  or repeated between pages.
+- Each page costs the server a scan of every row before it. For very large tables, prefer keyset
+  pagination (`WHERE id > ? ORDER BY id LIMIT ?`), which doesn't rescan the skipped rows.
+- Alias columns that share a name: SQLite renames the second `id` of a subquery to `id:1`.
+
+A page that fails throws its typed error out of the loop. So does a `pageSize` that isn't a whole
+number of 1 or more, or an `offset` that isn't one of 0 or more, before anything is sent.
 
 ```ts
 import { toRowsPaginated } from "@qualithm/rqlite-client"
@@ -651,7 +673,7 @@ import { ConnectionError, err, ok, type RqliteClientLike } from "@qualithm/rqlit
 import { createMockClient, testFixtures } from "@qualithm/rqlite-client/testing"
 
 async function loadUser(db: RqliteClientLike, id: number) {
-  return db.query("SELECT * FROM users WHERE id = ?", [id], { level: "strong" })
+  return db.query("SELECT * FROM users WHERE id = ?", [id], { level: "linearizable" })
 }
 
 const mock = createMockClient()
@@ -659,7 +681,7 @@ mock.setQueryResult(testFixtures.queryResult)
 
 const result = await loadUser(mock.client, 1)
 // result.ok → true
-// mock.calls → [{ method: "query", sql: "SELECT …", params: [1], options: { level: "strong" } }]
+// mock.calls → [{ method: "query", sql: "SELECT …", params: [1], options: { level: "linearizable" } }]
 
 // Script a sequence: n counts this method's calls from 1.
 mock.on("query", (_call, n) =>

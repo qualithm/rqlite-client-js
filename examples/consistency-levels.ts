@@ -1,8 +1,8 @@
 /**
  * Consistency levels example.
  *
- * Demonstrates read consistency control: `none`, `weak`, and `strong` levels,
- * plus freshness options for stale reads.
+ * Demonstrates read consistency control: the `none`, `weak`, `linearizable`, `strong` and `auto`
+ * levels, plus freshness options for stale reads.
  *
  * Requires a running rqlite cluster with a leader at `localhost:4001` and a follower at
  * `RQLITE_FOLLOWER` (default `localhost:4003`), which serves the freshness read.
@@ -49,8 +49,19 @@ async function main(): Promise<void> {
     console.log(`  Rows: ${String(weak.value.values.length)}, time: ${String(weak.value.time)}s`)
   }
 
-  // --- Strong: linearisable read, involves Raft consensus ---
-  console.log("\n--- Strong consistency (linearisable read) ---")
+  // --- Linearizable: the leader confirms it still leads first. Use it to read your own writes ---
+  console.log("\n--- Linearizable consistency (read your own writes) ---")
+  const linearizable = await client.query("SELECT * FROM readings", undefined, {
+    level: "linearizable"
+  })
+  if (linearizable.ok) {
+    console.log(
+      `  Rows: ${String(linearizable.value.values.length)}, time: ${String(linearizable.value.time)}s`
+    )
+  }
+
+  // --- Strong: the same guarantee, but every read is written to the Raft log ---
+  console.log("\n--- Strong consistency (read through the Raft log) ---")
   const strong = await client.query("SELECT * FROM readings", undefined, { level: "strong" })
   if (strong.ok) {
     console.log(
@@ -58,7 +69,14 @@ async function main(): Promise<void> {
     )
   }
 
-  // --- Freshness: bounded staleness for none-consistency reads ---
+  // --- Auto: none on a read-only node, weak on any other ---
+  console.log("\n--- Auto consistency (the node chooses) ---")
+  const auto = await client.query("SELECT * FROM readings", undefined, { level: "auto" })
+  if (auto.ok) {
+    console.log(`  Rows: ${String(auto.value.values.length)}, time: ${String(auto.value.time)}s`)
+  }
+
+  // --- Freshness: bounded staleness for none and auto reads ---
   // The leader ignores freshness, so read from a follower or read-only node. clusterDiscovery is
   // off so the read stays on that node.
   console.log("\n--- Freshness control (follower read) ---")

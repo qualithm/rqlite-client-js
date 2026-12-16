@@ -402,11 +402,9 @@ describe("rqlite integration", () => {
   })
 
   describe("consistency levels", () => {
-    it("queries with strong consistency", async () => {
+    it.each(["weak", "linearizable", "strong", "auto"] as const)("queries at %s", async (level) => {
       await insertUser("Erin")
-      const result = await client.query(`SELECT COUNT(*) FROM ${users}`, undefined, {
-        level: "strong"
-      })
+      const result = await client.query(`SELECT COUNT(*) FROM ${users}`, undefined, { level })
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -424,6 +422,23 @@ describe("rqlite integration", () => {
   })
 
   describe("paginated queries", () => {
+    it("pages through SQL that ends in a semicolon or holds its own LIMIT, in order", async () => {
+      const rows = [3, 1, 5, 2, 4].map(
+        (id): Statement => [`INSERT INTO ${users}(id) VALUES(?)`, id]
+      )
+      expect(isOk(await client.executeBatch(rows))).toBe(true)
+      const idsOf = async (sql: string): Promise<unknown[]> => {
+        const ids: unknown[] = []
+        for await (const page of client.queryPaginated(sql, [], { pageSize: 2 })) {
+          ids.push(...page.rows.values.map(([id]) => id))
+        }
+        return ids
+      }
+
+      expect(await idsOf(`SELECT id FROM ${users} ORDER BY id DESC;`)).toEqual([5, 4, 3, 2, 1])
+      expect(await idsOf(`SELECT id FROM ${users} ORDER BY id LIMIT 3`)).toEqual([1, 2, 3])
+    })
+
     it("paginates over a multi-page result set", async () => {
       const statements: Statement[] = []
       for (let i = 1; i <= 10; i++) {

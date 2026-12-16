@@ -10,11 +10,26 @@ import type { Result } from "./result.js"
 // Consistency & Freshness
 // =============================================================================
 
-/** Read consistency level for queries. */
-export type ConsistencyLevel = "none" | "weak" | "strong"
+/**
+ * How current a read must be, from cheapest to dearest:
+ *
+ * - `"none"`: the node reads its own copy at once, which may be behind. Bound how far with
+ *   {@link FreshnessOptions}.
+ * - `"weak"`: the leader reads its own copy. rqlite's default. Right after a leader change, a read
+ *   can briefly miss the newest writes.
+ * - `"linearizable"`: the leader first confirms with a quorum that it still leads, so the read sees
+ *   every write acknowledged before it. Use this to read your own writes: one round trip between
+ *   nodes, and nothing added to the Raft log.
+ * - `"strong"`: the read itself goes through the Raft log, so every read costs a log write on a
+ *   quorum. The same guarantee as `"linearizable"` at a much higher cost.
+ *
+ * `"auto"` lets the node choose: `"none"` on a read-only (non-voting) node, `"weak"` on any other.
+ */
+export type ConsistencyLevel = "none" | "weak" | "linearizable" | "strong" | "auto"
 
 /**
- * Bounds on how stale a `none` read may be. A follower that fails them answers with rqlite's
+ * Bounds on how stale a read may be. They apply to a `none` read, and to an `auto` read that a
+ * read-only node serves. A follower that fails them answers with rqlite's
  * `stale read` error; the leader ignores both and always serves the read.
  */
 export type FreshnessOptions = {
@@ -98,7 +113,7 @@ export type RqliteConfig = {
   maxResponseBytes?: number
   /** Default consistency level for reads. Unset, rqlite uses `weak`. */
   consistencyLevel?: ConsistencyLevel
-  /** Default freshness options for stale reads, sent only when a read's level is `none`. */
+  /** Default freshness options for stale reads, sent only when a read's level is `none` or `auto`. */
   freshness?: FreshnessOptions
   /**
    * Automatically follow leader redirects (HTTP 301/307). Defaults to `true`.
@@ -332,7 +347,7 @@ export type ReadOptions = {
   /** Read consistency level (overrides client default). */
   level?: ConsistencyLevel
   /**
-   * Freshness options for stale reads, sent only at `none` consistency. `null` clears the
+   * Freshness options for stale reads, sent only at `none` or `auto` consistency. `null` clears the
    * client's default for this call.
    */
   freshness?: FreshnessOptions | null
@@ -343,12 +358,17 @@ export type ExecuteOptions = CallOptions & {
   /**
    * Wrap all statements in a transaction, so a failure applies none of them. Without it, rqlite
    * applies every statement that succeeds, and a failure returns a `BatchError` listing each
-   * statement's outcome.
+   * statement's outcome. Can't be combined with `queue`: rqlite ignores it on a queued write, so the
+   * client refuses the pair with a `QueryError`.
    */
   transaction?: boolean
   /**
    * Queue the write and return a {@link QueuedResult} once rqlite has accepted it, before it is
    * applied. A statement that then fails is only logged by the server.
+   *
+   * rqlite batches the statements of many queued writes together. Whether a batch is applied as one
+   * transaction depends on the server's `-write-queue-tx` flag alone, and never sets your statements
+   * apart from other callers'.
    */
   queue?: boolean
   /**
@@ -470,9 +490,9 @@ export type ReturnedRows = {
 
 /** Options for paginated queries. */
 export type PaginationOptions = {
-  /** Number of rows per page. */
+  /** Number of rows per page: a whole number of 1 or more. */
   pageSize: number
-  /** Starting row offset (defaults to `0`). */
+  /** Starting row offset: a whole number of 0 or more (defaults to `0`). */
   offset?: number
 }
 
