@@ -151,7 +151,7 @@ export class RqliteClient implements RqliteClientLike {
   private readonly discoveryRefreshMs: number
   /** Last header resolved from `authProvider`; discarded when the server rejects it. */
   private cachedAuthHeader: string | undefined
-  private refreshInFlight: Promise<string> | undefined
+  private refreshInFlight: Promise<Result<string, AuthenticationError>> | undefined
 
   constructor(config: RqliteConfig) {
     validateConfig(config)
@@ -853,15 +853,22 @@ export class RqliteClient implements RqliteClientLike {
   }
 
   /** Resolve the `Authorization` header, reusing the cached provider result when present. */
-  private async authorization(provider: RqliteAuthProvider): Promise<string> {
-    return this.cachedAuthHeader ?? this.refreshAuthorization(provider)
+  private async authorization(
+    provider: RqliteAuthProvider
+  ): Promise<Result<string, AuthenticationError>> {
+    return this.cachedAuthHeader === undefined
+      ? this.refreshAuthorization(provider)
+      : ok(this.cachedAuthHeader)
   }
 
   /**
    * Discard the cached credential and resolve a fresh one.
-   * Concurrent callers share a single provider invocation.
+   * Concurrent callers share a single provider invocation. A provider that fails is reported as an
+   * `AuthenticationError`, never as a transport failure to retry.
    */
-  private async refreshAuthorization(provider: RqliteAuthProvider): Promise<string> {
+  private async refreshAuthorization(
+    provider: RqliteAuthProvider
+  ): Promise<Result<string, AuthenticationError>> {
     this.cachedAuthHeader = undefined
     this.refreshInFlight ??= this.resolveFromProvider(provider).finally(() => {
       this.refreshInFlight = undefined
@@ -869,17 +876,26 @@ export class RqliteClient implements RqliteClientLike {
     return this.refreshInFlight
   }
 
-  private async resolveFromProvider(provider: RqliteAuthProvider): Promise<string> {
-    const header = encodeBasicAuth(await provider())
-    this.cachedAuthHeader = header
-    return header
+  private async resolveFromProvider(
+    provider: RqliteAuthProvider
+  ): Promise<Result<string, AuthenticationError>> {
+    try {
+      const header = encodeBasicAuth(await provider())
+      this.cachedAuthHeader = header
+      return ok(header)
+    } catch (error) {
+      return err(new AuthenticationError("credential provider failed", { cause: error }))
+    }
   }
 
   /**
    * Re-resolve credentials after a rejected response.
    * Returns `undefined` when the response does not warrant a retry.
    */
-  private async maybeReauth(status: number, reauthed: boolean): Promise<string | undefined> {
+  private async maybeReauth(
+    status: number,
+    reauthed: boolean
+  ): Promise<Result<string, AuthenticationError> | undefined> {
     const provider = this.authProvider
     if (status !== 401 || reauthed || provider === undefined) {
       return undefined
@@ -977,7 +993,14 @@ export class RqliteClient implements RqliteClientLike {
 
     // Static credentials resolve without awaiting, so their request path is unchanged.
     const provider = this.authProvider
-    let auth = provider === undefined ? this.staticAuthHeader : await this.authorization(provider)
+    let auth = this.staticAuthHeader
+    if (provider !== undefined) {
+      const resolved = await this.authorization(provider)
+      if (!resolved.ok) {
+        return resolved
+      }
+      auth = resolved.value
+    }
 
     const encoded = encodeBody(call.body)
     if (!encoded.ok) {
@@ -1041,8 +1064,11 @@ export class RqliteClient implements RqliteClientLike {
         const refreshed = await this.maybeReauth(response.status, reauthed)
         if (refreshed !== undefined) {
           await discard(response)
+          if (!refreshed.ok) {
+            return refreshed
+          }
           reauthed = true
-          auth = refreshed
+          auth = refreshed.value
           continue
         }
 
