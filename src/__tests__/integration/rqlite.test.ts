@@ -76,14 +76,8 @@ describe("rqlite integration", () => {
       }
     })
 
-    // Fails until qualithm/pm#5325: rqlite never writes the "[Leader]" marker the client looks for.
-    it.fails("reports a single node as leader", async () => {
-      const result = await client.ready()
-
-      expect(isOk(result)).toBe(true)
-      if (result.ok) {
-        expect(result.value.isLeader).toBe(true)
-      }
+    it("reports a single node as leader", async () => {
+      expect(await client.isLeader()).toEqual({ ok: true, value: true })
     })
 
     it("lists cluster nodes", async () => {
