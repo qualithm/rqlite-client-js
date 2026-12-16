@@ -758,8 +758,7 @@ describe("Cluster Discovery", () => {
         .mockImplementationOnce(networkError)
         .mockResolvedValueOnce(createMockResponse(successResponse()))
         .mockResolvedValueOnce(createMockResponse({ ok: true, status: 200, data: nodes }))
-        // Primary fails again, the discovered http:// peer answers
-        .mockImplementationOnce(networkError)
+        // The failed primary is passed over, and the discovered http:// peer answers
         .mockResolvedValueOnce(createMockResponse(successResponse()))
         .mockResolvedValue(createMockResponse({ ok: true, status: 200, data: nodes }))
       vi.stubGlobal("fetch", fetchMock)
@@ -779,7 +778,7 @@ describe("Cluster Discovery", () => {
 
       const urls = fetchMock.mock.calls.map((call) => call[0] as string)
       expect(urls[1]).toBe("http://localhost:4003/db/execute")
-      expect(urls[4]).toBe("http://localhost:4007/db/execute")
+      expect(urls[3]).toBe("http://localhost:4007/db/execute")
       expect(logger.warn).not.toHaveBeenCalled()
     })
   })
