@@ -485,10 +485,23 @@ against it, because an election outlasts a few quick retries. `retryBudgetMs` bo
 time a call may spend on retries after its first failure, by default the call's `timeoutMs` and at
 least 5 seconds. `maxRetries: 0` turns all retries off.
 
-A write that fails with a `ConnectionError` after it may have reached the server (a timeout, a
-dropped connection) has an unknown outcome: it may have been applied. So is a `QueryError` with
-`outcomeUnknown` set. Don't blindly retry either: make the write idempotent (`INSERT OR IGNORE`, an
-upsert keyed on a unique value), or read back to check before resending.
+Both `ConnectionError` and `QueryError` carry `outcomeUnknown`. It is `true` when a write may have
+been applied even though the call failed: it timed out or lost its connection, or the answer was an
+HTTP 5xx, unreadable, or a failure of the whole request. Don't blindly resend that write: make it
+idempotent (`INSERT OR IGNORE`, an upsert keyed on a unique value), or read back to check first.
+When it is `false` nothing was applied, so the write is safe to send again. `requestBatch` always
+counts as a write, whatever its statements.
+
+```ts
+const result = await client.execute("INSERT INTO foo(name) VALUES(?)", ["bar"])
+if (!result.ok && ConnectionError.isError(result.error)) {
+  if (result.error.outcomeUnknown) {
+    // check whether the row is there before trying again
+  } else {
+    // nothing was applied: safe to send again later
+  }
+}
+```
 
 #### Timeouts, Cancellation and `destroy()`
 
@@ -518,8 +531,8 @@ if (!result.ok && ConnectionError.isError(result.error)) {
 }
 ```
 
-A write stopped by any of the three may still have been applied, like any write that may have
-reached the server.
+A write stopped by any of the three after it was sent may still have been applied, and has
+`outcomeUnknown` set.
 
 ### Error Handling
 
