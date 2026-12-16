@@ -58,7 +58,7 @@ console.log(result.values) // [[1, "Alice"]]
 
 | rqlite version | Client version | Status |
 | -------------- | -------------- | ------ |
-| 10.6.6         | 0.x            | Tested |
+| 10.7.1         | 0.x            | Tested |
 
 CI runs the integration test suite against the rqlite image pinned in `docker-compose.test.yaml`.
 `bun run test:integration` starts its own containers on free local ports and removes only those
