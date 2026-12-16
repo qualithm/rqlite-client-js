@@ -1,31 +1,25 @@
 #!/bin/sh
-
+# Runs exactly the commands in .claude/checks.json, which match CI.
+# Enable once per clone: git config core.hooksPath .githooks
 set -e
 
-echo "Running pre-commit checks..."
+# Refuse staged secrets before the checks; CI's gitleaks scan stays the authoritative one.
+echo "→ Scanning staged changes for secrets..."
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks git --pre-commit --staged --redact --no-banner --exit-code 1
+else
+  echo "  gitleaks isn't installed, so staged changes weren't scanned"
+fi
 
-# ESLint
-echo "→ Running ESLint..."
-bun run lint
+exec python3 - <<'PY'
+import json
+import subprocess
+import sys
 
-# Prettier
-echo "→ Running Prettier..."
-bun run format
-
-# TypeScript
-echo "→ Running TypeScript type check..."
-bun run typecheck
-
-# Tests
-echo "→ Running unit tests..."
-bun run test:unit
-
-# Build
-echo "→ Running build..."
-bun run build
-
-# Audit
-echo "→ Running dependency audit..."
-bun audit || echo "⚠ bun audit failed or unavailable, skipping"
-
-echo "✓ All pre-commit checks passed!"
+with open(".claude/checks.json", encoding="utf-8") as file:
+    commands = json.load(file)["commands"]
+for command in commands:
+    print(f"==> {command['run']}", flush=True)
+    if subprocess.run(command["run"], shell=True, check=False, cwd=command.get("dir", ".")).returncode != 0:
+        sys.exit(1)
+PY
