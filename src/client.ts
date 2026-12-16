@@ -11,6 +11,7 @@ import {
   type RqliteClientError
 } from "./errors.js"
 import { IllFormedStringError, parseLosslessJson, stringifyJson } from "./json.js"
+import { checkPage, selectFrom } from "./pagination.js"
 import { PeerHealth } from "./peer-health.js"
 import { err, ok, type Result } from "./result.js"
 import { encodeStatements } from "./statements.js"
@@ -493,14 +494,21 @@ export class RqliteClient implements RqliteClientLike {
   /**
    * Execute a paginated query, yielding one page at a time.
    *
-   * Appends `LIMIT` and `OFFSET` clauses to the user SQL. Each page fetches
-   * `pageSize + 1` rows; if the extra row is present, `hasMore` is `true`
-   * and only `pageSize` rows are returned.
+   * Runs the SQL as a subquery with `LIMIT` and `OFFSET`, so it may end in `;`, hold its own `LIMIT`
+   * (the pages stay within it) or be a `UNION`. Each page fetches `pageSize + 1` rows; if the extra
+   * row is present, `hasMore` is `true` and only `pageSize` rows are returned.
+   *
+   * Order by a unique key. Without one SQLite promises no order, so pages can skip or repeat rows.
+   * Two result columns with the same name come back as `id` and `id:1`: alias them in the SQL.
+   *
+   * @throws {QueryError} From the first `next()`, before any request, when `pageSize` isn't a whole
+   *   number of 1 or more or `offset` one of 0 or more.
+   * @throws {RqliteError} The error of a page that fails, which ends the iteration.
    *
    * @example
    * ```ts
    * for await (const page of client.queryPaginated(
-   *   "SELECT * FROM large_table",
+   *   "SELECT * FROM large_table ORDER BY id",
    *   [],
    *   { pageSize: 100 }
    * )) {
@@ -515,33 +523,15 @@ export class RqliteClient implements RqliteClientLike {
   ): AsyncGenerator<PageResult<QueryResult>, void, undefined> {
     const pageSize = options?.pageSize ?? 100
     let offset = options?.offset ?? 0
+    checkPage(pageSize, offset)
+    const pagedSql = `${selectFrom(sql)} LIMIT ? OFFSET ?`
 
     let hasMore = true
 
     while (hasMore) {
-      const paginatedSql = `${sql} LIMIT ? OFFSET ?`
-      const paginatedParams: SqlParam[] = [...(params ?? []), pageSize + 1, offset]
-
-      const queryOptions: QueryOptions = {}
-      if (options?.level !== undefined) {
-        queryOptions.level = options.level
-      }
-      if (options?.freshness !== undefined) {
-        queryOptions.freshness = options.freshness
-      }
-      if (options?.timeoutMs !== undefined) {
-        queryOptions.timeoutMs = options.timeoutMs
-      }
-      if (options?.signal !== undefined) {
-        queryOptions.signal = options.signal
-      }
-
-      const result = await this.query(paginatedSql, paginatedParams, queryOptions)
+      const result = await this.query(pagedSql, [...(params ?? []), pageSize + 1, offset], options)
+      // A generator has no result to return its error in, so a failed page throws it.
       if (!result.ok) {
-        // Yield a page with empty values so the consumer can inspect the error
-        // via the standard Result pattern — but actually we need to throw/return
-        // since generators can't yield Result errors. We throw the error so
-        // the consumer can catch it.
         throw result.error
       }
 

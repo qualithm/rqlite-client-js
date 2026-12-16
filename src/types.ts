@@ -490,9 +490,9 @@ export type ReturnedRows = {
 
 /** Options for paginated queries. */
 export type PaginationOptions = {
-  /** Number of rows per page. */
+  /** Number of rows per page: a whole number of 1 or more. */
   pageSize: number
-  /** Starting row offset (defaults to `0`). */
+  /** Starting row offset: a whole number of 0 or more (defaults to `0`). */
   offset?: number
 }
 
