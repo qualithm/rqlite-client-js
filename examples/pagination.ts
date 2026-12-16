@@ -45,10 +45,32 @@ async function main(): Promise<void> {
     }
   }
 
-  // --- queryPaginated: iterate through pages ---
-  console.log("\n--- queryPaginated ---")
+  // --- Keyset mode: each page starts after the last key, so a large table costs no rescans ---
+  console.log("\n--- queryPaginated (keyset) ---")
+  for await (const page of client.queryPaginated("SELECT id, name FROM items", [], {
+    mode: "keyset",
+    key: "id",
+    pageSize: 10
+  })) {
+    const ids = page.rows.values.map(([id]) => String(id))
+    console.log(`  ids ${ids[0]} to ${ids[ids.length - 1]} (hasMore=${String(page.hasMore)})`)
+  }
+
+  // A key that isn't unique needs a unique tiebreaker after it
+  console.log("\n--- queryPaginated (keyset, two columns) ---")
+  for await (const page of client.queryPaginated("SELECT id, category FROM items", [], {
+    mode: "keyset",
+    key: ["category", "id"],
+    pageSize: 10
+  })) {
+    console.log(`  ${String(page.rows.values.length)} rows after ${String(page.offset)}`)
+  }
+
+  // --- Offset mode: simple, but each page rescans the rows before it ---
+  console.log("\n--- queryPaginated (offset) ---")
   let pageNumber = 0
   for await (const page of client.queryPaginated("SELECT id, name FROM items ORDER BY id", [], {
+    mode: "offset",
     pageSize: 10
   })) {
     pageNumber++

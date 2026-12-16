@@ -421,6 +421,46 @@ describe("rqlite integration", () => {
     })
   })
 
+  describe("keyset pages", () => {
+    async function walk(key: string | string[]): Promise<unknown[]> {
+      const rows: unknown[] = []
+      for await (const page of client.queryPaginated(`SELECT id, name FROM ${users};`, [], {
+        mode: "keyset",
+        key,
+        pageSize: 4
+      })) {
+        expect(page.offset).toBe(rows.length)
+        rows.push(...page.rows.values)
+      }
+      return rows
+    }
+
+    it("return every row exactly once, in key order", async () => {
+      const ids = [9, 3, 12, 1, 7, 10, 2, 8, 5, 11, 4, 6]
+      const inserts = ids.map(
+        (id): Statement => [
+          `INSERT INTO ${users}(id, name) VALUES(?, ?)`,
+          id,
+          `group-${String(id % 2)}`
+        ]
+      )
+      expect(isOk(await client.executeBatch(inserts))).toBe(true)
+      const sorted = [...ids].sort((a, b) => a - b)
+
+      expect(await walk("id")).toEqual(sorted.map((id) => [id, `group-${String(id % 2)}`]))
+      expect(await walk(["name", "id"])).toEqual([
+        ...sorted.filter((id) => id % 2 === 0).map((id) => [id, "group-0"]),
+        ...sorted.filter((id) => id % 2 === 1).map((id) => [id, "group-1"])
+      ])
+    })
+
+    it("fail on a key column the result doesn't have", async () => {
+      await insertUser("Alice")
+
+      await expect(walk("missing")).rejects.toBeInstanceOf(QueryError)
+    })
+  })
+
   describe("paginated queries", () => {
     it("pages through SQL that ends in a semicolon or holds its own LIMIT, in order", async () => {
       const rows = [3, 1, 5, 2, 4].map(

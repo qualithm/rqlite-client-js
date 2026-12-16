@@ -11,7 +11,7 @@ import {
   type RqliteClientError
 } from "./errors.js"
 import { IllFormedStringError, parseLosslessJson, stringifyJson } from "./json.js"
-import { checkPage, selectFrom } from "./pagination.js"
+import { checkPage, keyOf, keysetSql, selectFrom } from "./pagination.js"
 import { PeerHealth } from "./peer-health.js"
 import { err, ok, type Result } from "./result.js"
 import { encodeStatements } from "./statements.js"
@@ -494,23 +494,31 @@ export class RqliteClient implements RqliteClientLike {
   /**
    * Execute a paginated query, yielding one page at a time.
    *
-   * Runs the SQL as a subquery with `LIMIT` and `OFFSET`, so it may end in `;`, hold its own `LIMIT`
-   * (the pages stay within it) or be a `UNION`. Each page fetches `pageSize + 1` rows; if the extra
-   * row is present, `hasMore` is `true` and only `pageSize` rows are returned.
+   * The SQL runs as a subquery, so it may end in `;`, hold its own `LIMIT` (the pages stay within
+   * it) or be a `UNION`. Each page fetches `pageSize + 1` rows; if the extra row is present,
+   * `hasMore` is `true` and only `pageSize` rows are returned. Two result columns with the same name
+   * come back as `id` and `id:1`: alias them in the SQL.
    *
-   * Order by a unique key. Without one SQLite promises no order, so pages can skip or repeat rows.
-   * Two result columns with the same name come back as `id` and `id:1`: alias them in the SQL.
+   * - `mode: "keyset"` starts each page after the last key of the one before, so every page costs
+   *   about `pageSize` rows when `key` is indexed. Use it for a large table. `key` sets the order: it
+   *   must be unique and not NULL, and any `ORDER BY` in the SQL is ignored. A row written or removed
+   *   meanwhile never shifts the others.
+   * - `mode: "offset"` (the default) uses `LIMIT` and `OFFSET`, so the server steps over every
+   *   earlier row again for each page: walking N rows scans about `N² / (2 × pageSize)`. Order by a
+   *   unique key. Pages are separate reads, so a row written or removed meanwhile can make a later
+   *   page skip or repeat rows.
    *
    * @throws {QueryError} From the first `next()`, before any request, when `pageSize` isn't a whole
-   *   number of 1 or more or `offset` one of 0 or more.
+   *   number of 1 or more, `offset` isn't one of 0 or more, or `key` is empty. Later, when `key`
+   *   isn't in the result, or a value of it is NULL or an integer too large for a `number`.
    * @throws {RqliteError} The error of a page that fails, which ends the iteration.
    *
    * @example
    * ```ts
    * for await (const page of client.queryPaginated(
-   *   "SELECT * FROM large_table ORDER BY id",
+   *   "SELECT * FROM large_table",
    *   [],
-   *   { pageSize: 100 }
+   *   { mode: "keyset", key: "id", pageSize: 100 }
    * )) {
    *   console.log(page.rows.values.length, page.hasMore)
    * }
@@ -522,37 +530,37 @@ export class RqliteClient implements RqliteClientLike {
     options?: PaginationOptions & QueryOptions
   ): AsyncGenerator<PageResult<QueryResult>, void, undefined> {
     const pageSize = options?.pageSize ?? 100
-    let offset = options?.offset ?? 0
-    checkPage(pageSize, offset)
-    const pagedSql = `${selectFrom(sql)} LIMIT ? OFFSET ?`
+    const keys = options?.mode === "keyset" ? [options.key].flat() : undefined
+    let offset = options?.mode === "keyset" ? 0 : (options?.offset ?? 0)
+    checkPage(pageSize, offset, keys)
 
+    let after: SqlValue[] | undefined
     let hasMore = true
 
     while (hasMore) {
-      const result = await this.query(pagedSql, [...(params ?? []), pageSize + 1, offset], options)
+      const result = await this.query(
+        keys === undefined
+          ? `${selectFrom(sql)} LIMIT ? OFFSET ?`
+          : keysetSql(sql, keys, after !== undefined),
+        keys === undefined
+          ? [...(params ?? []), pageSize + 1, offset]
+          : [...(params ?? []), ...(after ?? []), pageSize + 1],
+        options
+      )
       // A generator has no result to return its error in, so a failed page throws it.
       if (!result.ok) {
         throw result.error
       }
 
-      const allValues = result.value.values
-      const pageHasMore = allValues.length > pageSize
-      const pageValues = pageHasMore ? allValues.slice(0, pageSize) : allValues
-
-      yield {
-        rows: {
-          columns: result.value.columns,
-          types: result.value.types,
-          values: pageValues,
-          time: result.value.time
-        },
-        offset,
-        hasMore: pageHasMore,
-        pageSize
+      const { columns, types, values: fetched, time } = result.value
+      hasMore = fetched.length > pageSize
+      const values = hasMore ? fetched.slice(0, pageSize) : fetched
+      // Before the yield, so a key that can't be paged by fails while its page is still unread.
+      if (keys !== undefined && hasMore) {
+        after = keyOf(columns, values[values.length - 1], keys)
       }
 
-      hasMore = pageHasMore
-
+      yield { rows: { columns, types, values, time }, offset, hasMore, pageSize }
       offset += pageSize
     }
   }
