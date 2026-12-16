@@ -218,6 +218,12 @@ export type RqliteConfig = {
    * off (the default), `time` is `undefined`.
    */
   timings?: boolean
+  /**
+   * Send string parameters shaped like a hex BLOB literal, such as `x'cafe'`, which rqlite stores as
+   * the bytes they spell. Off by default: a statement with one fails with a `QueryError`, so text a
+   * user typed is never stored as something else. Bind a `Uint8Array` for a BLOB.
+   */
+  allowHexBlobStrings?: boolean
 }
 
 /**
@@ -261,6 +267,10 @@ export type FetchFunction = (input: string | URL | Request, init?: RequestInit) 
  *
  * A `Uint8Array` (or a Node.js `Buffer`) binds as a BLOB, and every BLOB in a result reads back as a
  * `Uint8Array`, whatever the column's declared type.
+ *
+ * rqlite stores a string shaped like `x'<hex>'` (an even number of digits, with any whitespace
+ * around it) as the bytes it spells, even in a TEXT column, and offers no way to send it as text. The
+ * client refuses such a string unless `allowHexBlobStrings` is set.
  *
  * There is no date type. SQLite's date functions (`datetime('now')` and the rest) produce and
  * compare UTC text in `YYYY-MM-DD HH:MM:SS` form, so bind a time in that form, never
