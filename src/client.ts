@@ -24,6 +24,7 @@ import type {
   PaginationOptions,
   QueryOptions,
   QueryResult,
+  RawCallOptions,
   ReadOptions,
   ReadyOptions,
   ReadyResult,
@@ -239,40 +240,61 @@ export class RqliteClient implements RqliteClientLike {
   }
 
   /**
-   * Send a GET request and parse the JSON response.
+   * Send a GET request and parse the JSON response. Retried like any read.
    *
    * @param path - A path on the node, starting with a single `/`. An absolute or
    *   protocol-relative URL is refused with a `ConnectionError` and no request is
    *   sent, because the request carries the client's credentials.
+   * @param params - Query parameters.
+   * @param signal - Cancels the request.
+   * @param options - The call's timeout, and whether it may be retried after it was sent.
    */
   async get<T>(
     path: string,
     params?: Record<string, string>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: RawCallOptions
   ): Promise<Result<T, RqliteClientError>> {
     if (!isNodePath(path)) {
       return err(new ConnectionError("path is not relative to the node"))
     }
-    return this.request<T>({ method: "GET", path, params, signal })
+    return this.request<T>({ method: "GET", path, params, signal, ...options })
   }
 
   /**
    * Send a POST request with a JSON body and parse the response.
    *
+   * Treated as a write: once it may have reached the server it isn't sent again, since a second send
+   * could apply it twice. Pass `{ idempotent: true }` for a POST that is safe to repeat, such as one
+   * to `/db/query`.
+   *
    * @param path - A path on the node, starting with a single `/`. An absolute or
    *   protocol-relative URL is refused with a `ConnectionError` and no request is
    *   sent, because the request carries the client's credentials.
+   * @param body - Sent as JSON.
+   * @param params - Query parameters.
+   * @param signal - Cancels the request.
+   * @param options - The call's timeout, and whether it may be retried after it was sent.
    */
   async post<T>(
     path: string,
     body: unknown,
     params?: Record<string, string>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: RawCallOptions
   ): Promise<Result<T, RqliteClientError>> {
     if (!isNodePath(path)) {
       return err(new ConnectionError("path is not relative to the node"))
     }
-    return this.request<T>({ method: "POST", path, body, params, signal })
+    return this.request<T>({
+      method: "POST",
+      path,
+      body,
+      params,
+      signal,
+      timeoutMs: options?.timeoutMs,
+      idempotent: options?.idempotent ?? false
+    })
   }
 
   /**

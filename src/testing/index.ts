@@ -25,6 +25,7 @@ import type {
   ClusterNode,
   ExecuteResult,
   QueryResult,
+  RawCallOptions,
   ReadyResult,
   RequestResult,
   RqliteClientLike,
@@ -74,8 +75,10 @@ export type MockClientCall = {
   body?: unknown
   /** The abort signal passed to `get` or `post`, if any. */
   signal?: AbortSignal
-  /** The options or query parameters passed, if any. */
+  /** The options passed, or the query parameters for `get` and `post`, if any. */
   options?: unknown
+  /** The call options passed to `get` or `post`, if any. */
+  callOptions?: RawCallOptions
 }
 
 /**
@@ -202,8 +205,13 @@ export function createMockClient(): MockRqliteClient {
       destroyed = true
       calls.push({ method: "destroy" })
     },
-    async get<T>(path: string, params?: Record<string, string>, signal?: AbortSignal) {
-      return respond("get", { path, options: params, signal }) as Promise<
+    async get<T>(
+      path: string,
+      params?: Record<string, string>,
+      signal?: AbortSignal,
+      callOptions?: RawCallOptions
+    ) {
+      return respond("get", { path, options: params, signal, callOptions }) as Promise<
         Result<T, RqliteClientError>
       >
     },
@@ -211,9 +219,10 @@ export function createMockClient(): MockRqliteClient {
       path: string,
       body: unknown,
       params?: Record<string, string>,
-      signal?: AbortSignal
+      signal?: AbortSignal,
+      callOptions?: RawCallOptions
     ) {
-      return respond("post", { path, body, options: params, signal }) as Promise<
+      return respond("post", { path, body, options: params, signal, callOptions }) as Promise<
         Result<T, RqliteClientError>
       >
     },
