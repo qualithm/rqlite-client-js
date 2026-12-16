@@ -10,11 +10,26 @@ import type { Result } from "./result.js"
 // Consistency & Freshness
 // =============================================================================
 
-/** Read consistency level for queries. */
-export type ConsistencyLevel = "none" | "weak" | "strong"
+/**
+ * How current a read must be, from cheapest to dearest:
+ *
+ * - `"none"`: the node reads its own copy at once, which may be behind. Bound how far with
+ *   {@link FreshnessOptions}.
+ * - `"weak"`: the leader reads its own copy. rqlite's default. Right after a leader change, a read
+ *   can briefly miss the newest writes.
+ * - `"linearizable"`: the leader first confirms with a quorum that it still leads, so the read sees
+ *   every write acknowledged before it. Use this to read your own writes: one round trip between
+ *   nodes, and nothing added to the Raft log.
+ * - `"strong"`: the read itself goes through the Raft log, so every read costs a log write on a
+ *   quorum. The same guarantee as `"linearizable"` at a much higher cost.
+ *
+ * `"auto"` lets the node choose: `"none"` on a read-only (non-voting) node, `"weak"` on any other.
+ */
+export type ConsistencyLevel = "none" | "weak" | "linearizable" | "strong" | "auto"
 
 /**
- * Bounds on how stale a `none` read may be. A follower that fails them answers with rqlite's
+ * Bounds on how stale a read may be. They apply to a `none` read, and to an `auto` read that a
+ * read-only node serves. A follower that fails them answers with rqlite's
  * `stale read` error; the leader ignores both and always serves the read.
  */
 export type FreshnessOptions = {
@@ -98,7 +113,7 @@ export type RqliteConfig = {
   maxResponseBytes?: number
   /** Default consistency level for reads. Unset, rqlite uses `weak`. */
   consistencyLevel?: ConsistencyLevel
-  /** Default freshness options for stale reads, sent only when a read's level is `none`. */
+  /** Default freshness options for stale reads, sent only when a read's level is `none` or `auto`. */
   freshness?: FreshnessOptions
   /**
    * Automatically follow leader redirects (HTTP 301/307). Defaults to `true`.
@@ -332,7 +347,7 @@ export type ReadOptions = {
   /** Read consistency level (overrides client default). */
   level?: ConsistencyLevel
   /**
-   * Freshness options for stale reads, sent only at `none` consistency. `null` clears the
+   * Freshness options for stale reads, sent only at `none` or `auto` consistency. `null` clears the
    * client's default for this call.
    */
   freshness?: FreshnessOptions | null
