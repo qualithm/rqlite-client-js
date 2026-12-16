@@ -462,11 +462,9 @@ export type ReadyResult = {
 // =============================================================================
 
 /** Options for {@link RqliteClientLike.ready}. */
-export type ReadyOptions = {
+export type ReadyOptions = CallOptions & {
   /** Report ready even when the node has no leader. */
   noleader?: boolean
-  /** Abort signal to cancel the request. */
-  signal?: AbortSignal
 }
 
 /** Options for {@link RqliteClientLike.nodes}. */
