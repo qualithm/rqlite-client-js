@@ -9,10 +9,14 @@ import type { SqlStatement, Statement } from "./types.js"
 /**
  * Convert a call's statements to the shape rqlite reads, checking every parameter.
  * @param statements the statements, in order
- * @returns the statements as sent, or a `QueryError` naming the first parameter JSON would turn
- *   into NULL
+ * @param allowHexBlobStrings whether a string rqlite would store as a BLOB may be sent
+ * @returns the statements as sent, or a `QueryError` naming the first parameter that would be
+ *   stored as something else
  */
-export function encodeStatements(statements: readonly Statement[]): Result<unknown[], QueryError> {
+export function encodeStatements(
+  statements: readonly Statement[],
+  allowHexBlobStrings: boolean
+): Result<unknown[], QueryError> {
   const encoded: unknown[] = []
   for (const [statementIndex, statement] of statements.entries()) {
     const wire = toWire(statement)
@@ -22,7 +26,7 @@ export function encodeStatements(statements: readonly Statement[]): Result<unkno
       continue
     }
     const [sql, ...params] = wire as unknown[]
-    const problem = paramsProblem(params)
+    const problem = paramsProblem(params, allowHexBlobStrings)
     if (problem !== undefined) {
       return err(
         new QueryError(`statement ${String(statementIndex)}: ${problem}`, { statementIndex })
@@ -51,15 +55,19 @@ export function isSqlStatement(value: unknown): value is SqlStatement {
 /**
  * The first problem among a statement's parameters.
  * @param params the positional parameters, or one map of named ones
+ * @param allowHexBlobStrings whether a string rqlite would store as a BLOB may be sent
  * @returns what is wrong and with which parameter, or undefined
  */
-function paramsProblem(params: readonly unknown[]): string | undefined {
+function paramsProblem(
+  params: readonly unknown[],
+  allowHexBlobStrings: boolean
+): string | undefined {
   for (const [i, param] of params.entries()) {
     const entries: [name: string, value: unknown][] = isNamedParams(param)
       ? Object.entries(param).map(([name, value]) => [`:${name}`, value])
       : [[String(i), param]]
     for (const [name, value] of entries) {
-      const problem = valueProblem(value)
+      const problem = valueProblem(value, allowHexBlobStrings)
       if (problem !== undefined) {
         return `parameter ${name} ${problem}`
       }
@@ -86,8 +94,22 @@ function encodeParam(param: unknown): unknown {
     : param
 }
 
-/** Why a value can't be bound, or undefined when it can: JSON would carry each of these as null. */
-function valueProblem(value: unknown): string | undefined {
+/**
+ * A string rqlite reads as a hex BLOB literal and stores as its bytes, whatever the column: JSON has
+ * no way to say it is text.
+ */
+const HEX_BLOB = /^\p{White_Space}*x'(?:[0-9a-f]{2})*'\p{White_Space}*$/iu
+
+/**
+ * Why a value can't be bound, or undefined when it can: JSON would carry it as null, or rqlite would
+ * store it as a BLOB.
+ */
+function valueProblem(value: unknown, allowHexBlobStrings: boolean): string | undefined {
+  if (typeof value === "string") {
+    return !allowHexBlobStrings && HEX_BLOB.test(value)
+      ? "is a string rqlite would store as a blob; pass a Uint8Array for bytes"
+      : undefined
+  }
   if (typeof value === "number") {
     return Number.isFinite(value) ? undefined : "is not a finite number"
   }

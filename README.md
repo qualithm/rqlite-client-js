@@ -110,7 +110,8 @@ const client = createRqliteClient({
   fetch: customFetch, // custom fetch for mTLS (see examples/mtls.ts)
   logger: { warn: (event, fields) => log.warn(fields, event) }, // receives client log events
   bigints: false, // decode integers beyond 2^53 as bigint
-  timings: false // report each statement's server time as `time`
+  timings: false, // report each statement's server time as `time`
+  allowHexBlobStrings: false // send strings like x'cafe', which rqlite stores as bytes
 })
 ```
 
@@ -327,6 +328,12 @@ A string parameter must be well-formed UTF-16. One holding a lone surrogate, suc
 emoji cut by `slice()`, returns a `QueryError` before any request is sent, since the server would
 store it as U+FFFD. Check a string with `isWellFormed()` or repair it with `toWellFormed()`.
 
+rqlite turns a string parameter shaped like a hex BLOB literal (`x'cafe'`, with any whitespace
+around it) into the bytes it spells, even for a TEXT column, and has no way to send it as text. The
+client returns a `QueryError` naming the parameter instead, so check for that when you bind text a
+user typed. Pass a `Uint8Array` to store bytes, or set `allowHexBlobStrings: true` on the client if
+you rely on the conversion.
+
 #### Dates
 
 A bound value has no date type. SQLite's date functions produce and compare UTC text in
@@ -352,7 +359,7 @@ if (result.ok) {
   console.log(result.value.values) // [[1, "bar"], [2, "baz"]]
 }
 
-// Parameterised query
+// Parameterised query (see Strings above for the one kind of text a parameter can't carry)
 const row = await client.query("SELECT * FROM foo WHERE id = ?", [1])
 
 // With consistency level

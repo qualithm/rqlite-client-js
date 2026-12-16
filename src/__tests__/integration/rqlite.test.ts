@@ -170,6 +170,25 @@ describe("rqlite integration", () => {
       expect(result).toMatchObject({ ok: true, value: [{ values: [[bytes, empty, "blob"]] }] })
     })
 
+    it("refuses a string rqlite would store as bytes, and writes nothing", async () => {
+      const result = await client.execute(`INSERT INTO ${users}(name) VALUES(?)`, ["x'6869'"])
+
+      expect(isErr(result)).toBe(true)
+      expect(await client.query(`SELECT COUNT(*) FROM ${users}`)).toMatchObject({
+        ok: true,
+        value: { values: [[0]] }
+      })
+    })
+
+    it("stores a hex string as the bytes it spells with allowHexBlobStrings", async () => {
+      const permissive = new RqliteClient({ host: getRqliteHost(), allowHexBlobStrings: true })
+      const inserted = await permissive.execute(`INSERT INTO ${users}(name) VALUES(?)`, ["x'6869'"])
+      expect(isOk(inserted)).toBe(true)
+
+      const result = await permissive.query(`SELECT name, typeof(name) FROM ${users}`)
+      expect(result).toMatchObject({ ok: true, value: { values: [["hi", "blob"]] } })
+    })
+
     it("round-trips an astral string unchanged", async () => {
       const name = "rocket 🚀 𝄞"
       await insertUser(name)

@@ -154,6 +154,7 @@ export class RqliteClient implements RqliteClientLike {
   private readonly maxResponseBytes: number
   private readonly defaults: CallDefaults
   private readonly peerFilter: RqliteConfig["peerFilter"]
+  private readonly allowHexBlobStrings: boolean
   private readonly followRedirects: boolean
   private readonly maxRetries: number
   private readonly maxRedirects: number
@@ -205,6 +206,7 @@ export class RqliteClient implements RqliteClientLike {
       timings: config.timings
     }
     this.peerFilter = config.peerFilter
+    this.allowHexBlobStrings = config.allowHexBlobStrings ?? false
     this.followRedirects = config.followRedirects ?? true
     this.maxRetries = config.maxRetries ?? DEFAULT_MAX_RETRIES
     this.maxRedirects = config.maxRedirects ?? DEFAULT_MAX_REDIRECTS
@@ -344,7 +346,7 @@ export class RqliteClient implements RqliteClientLike {
     if (waiting && options.queue !== true) {
       return err(new QueryError("wait requires queue"))
     }
-    const encoded = encodeStatements(statements)
+    const encoded = encodeStatements(statements, this.allowHexBlobStrings)
     if (!encoded.ok) {
       return encoded
     }
@@ -423,7 +425,7 @@ export class RqliteClient implements RqliteClientLike {
     statements: Statement[],
     options?: QueryOptions
   ): Promise<Result<QueryResult[], RqliteClientError>> {
-    const encoded = encodeStatements(statements)
+    const encoded = encodeStatements(statements, this.allowHexBlobStrings)
     if (!encoded.ok) {
       return encoded
     }
@@ -548,7 +550,7 @@ export class RqliteClient implements RqliteClientLike {
     statements: Statement[],
     options?: RequestBatchOptions
   ): Promise<Result<RequestResult[], RqliteClientError>> {
-    const encoded = encodeStatements(statements)
+    const encoded = encodeStatements(statements, this.allowHexBlobStrings)
     if (!encoded.ok) {
       return encoded
     }
