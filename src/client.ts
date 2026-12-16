@@ -13,6 +13,7 @@ import {
 import { IllFormedStringError, parseLosslessJson, stringifyJson } from "./json.js"
 import { PeerHealth } from "./peer-health.js"
 import { err, ok, type Result } from "./result.js"
+import { encodeStatements, isSqlStatement } from "./statements.js"
 import type {
   CallOptions,
   ClusterNode,
@@ -36,7 +37,6 @@ import type {
   RqliteConfig,
   RqliteLogger,
   SqlParam,
-  SqlStatement,
   SqlValue,
   Statement
 } from "./types.js"
@@ -344,12 +344,16 @@ export class RqliteClient implements RqliteClientLike {
     if (waiting && options.queue !== true) {
       return err(new QueryError("wait requires queue"))
     }
+    const encoded = encodeStatements(statements)
+    if (!encoded.ok) {
+      return encoded
+    }
     const requestTimeout = options?.timeoutMs ?? this.defaultTimeout
     const params = withTimings(buildExecuteParams(options, requestTimeout), this.defaults)
     const result = await this.request<RqliteExecuteResponse>({
       method: "POST",
       path: "/db/execute",
-      body: statements.map(toWire),
+      body: encoded.value,
       params,
       signal: options?.signal,
       timeoutMs: options?.timeoutMs,
@@ -419,11 +423,15 @@ export class RqliteClient implements RqliteClientLike {
     statements: Statement[],
     options?: QueryOptions
   ): Promise<Result<QueryResult[], RqliteClientError>> {
+    const encoded = encodeStatements(statements)
+    if (!encoded.ok) {
+      return encoded
+    }
     const queryParams = withTimings(buildQueryParams(options, this.defaults), this.defaults)
     const result = await this.request<RqliteQueryResponse>({
       method: "POST",
       path: "/db/query",
-      body: statements.map(toWire),
+      body: encoded.value,
       params: queryParams,
       signal: options?.signal,
       timeoutMs: options?.timeoutMs
@@ -540,11 +548,15 @@ export class RqliteClient implements RqliteClientLike {
     statements: Statement[],
     options?: RequestBatchOptions
   ): Promise<Result<RequestResult[], RqliteClientError>> {
+    const encoded = encodeStatements(statements)
+    if (!encoded.ok) {
+      return encoded
+    }
     const params = withTimings(buildRequestParams(options, this.defaults), this.defaults)
     const result = await this.request<RqliteRequestResponse>({
       method: "POST",
       path: "/db/request",
-      body: statements.map(toWire),
+      body: encoded.value,
       params,
       signal: options?.signal,
       timeoutMs: options?.timeoutMs,
@@ -2359,30 +2371,6 @@ function buildRequestParams(
   const params: Record<string, string> = options?.transaction === true ? { transaction: "" } : {}
   Object.assign(params, readParams(options, defaults))
   return Object.keys(params).length > 0 ? params : undefined
-}
-
-/**
- * Convert a statement to the shape rqlite reads, turning a {@link SqlStatement} object into
- * `[sql, ...params]`.
- * @param statement a batch statement
- * @returns the statement as sent
- */
-function toWire(statement: Statement): unknown {
-  if (isSqlStatement(statement)) {
-    return [statement.sql, ...(statement.params ?? [])]
-  }
-  // Anything else goes as given; rqlite rejects what it can't read.
-  return statement
-}
-
-/** Whether a value is a {@link SqlStatement} object. */
-function isSqlStatement(value: unknown): value is SqlStatement {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    !Array.isArray(value) &&
-    typeof (value as { sql?: unknown }).sql === "string"
-  )
 }
 
 /** Extract the SQL string from a statement, or undefined when it has none. */

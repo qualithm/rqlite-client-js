@@ -86,25 +86,30 @@ describe("SQL parameterisation properties", () => {
       )
     })
 
-    it("serialises numeric parameters including edge cases", async () => {
+    it("serialises finite numbers, including edge cases, and rejects the others", async () => {
       await fc.assert(
         fc.asyncProperty(
           fc.oneof(
             // JSON.stringify(-0) === "0", so exclude -0 from all generators
             fc.integer().filter((v) => !Object.is(v, -0)),
-            fc.double({ noNaN: true, noDefaultInfinity: true }).filter((v) => !Object.is(v, -0)),
+            fc.double().filter((v) => !Object.is(v, -0)),
+            fc.constantFrom(NaN, Infinity, -Infinity),
             fc.constant(0),
             fc.constant(Number.MAX_SAFE_INTEGER),
             fc.constant(Number.MIN_SAFE_INTEGER)
           ),
           async (value) => {
-            const { getBody } = captureFetchBody()
+            const { fetchMock, getBody } = captureFetchBody()
             const client = new RqliteClient({ host: "localhost:4001" })
 
-            await client.execute("INSERT INTO t(v) VALUES(?)", [value])
+            const result = await client.execute("INSERT INTO t(v) VALUES(?)", [value])
 
-            const body = getBody() as unknown[][]
-            expect(body[0]).toEqual(["INSERT INTO t(v) VALUES(?)", value])
+            if (Number.isFinite(value)) {
+              expect((getBody() as unknown[][])[0]).toEqual(["INSERT INTO t(v) VALUES(?)", value])
+            } else {
+              expect(isErr(result) && result.error).toBeInstanceOf(QueryError)
+              expect(fetchMock).not.toHaveBeenCalled()
+            }
           }
         )
       )
