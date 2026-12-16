@@ -49,6 +49,7 @@ export type MockResults = {
   status: Result<Record<string, unknown>, RqliteClientError>
   serverVersion: Result<string | undefined, RqliteClientError>
   ready: Result<ReadyResult, RqliteClientError>
+  isLeader: Result<boolean, RqliteClientError>
   nodes: Result<ClusterNode[], RqliteClientError>
 }
 
@@ -155,7 +156,8 @@ export function createMockClient(): MockRqliteClient {
       ),
     status: () => ok({ store: {} }),
     serverVersion: () => ok(undefined),
-    ready: () => ok({ ready: true, isLeader: true, url: "http://localhost:4001" }),
+    ready: () => ok({ ready: true, url: "http://localhost:4001" }),
+    isLeader: () => ok(true),
     nodes: () => ok([testFixtures.clusterNode])
   }
 
@@ -178,7 +180,7 @@ export function createMockClient(): MockRqliteClient {
     const n = (counts.get(method) ?? 0) + 1
     counts.set(method, n)
     if (errorOverride !== undefined) {
-      return errorOverride
+      return errorOverride as MockResults[M]
     }
     const responder = (responders.get(method) ?? results[method]) as MockResponder<M>
     const result = await responder(recorded, n)
@@ -256,6 +258,9 @@ export function createMockClient(): MockRqliteClient {
     },
     async ready(options) {
       return respond("ready", { options })
+    },
+    async isLeader(options) {
+      return respond("isLeader", { options })
     },
     async nodes(options) {
       return respond("nodes", { options })

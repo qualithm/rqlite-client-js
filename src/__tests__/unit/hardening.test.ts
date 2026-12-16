@@ -509,7 +509,7 @@ describe("client hardening", () => {
     })
 
     it("returns error on ready() after destroy", async () => {
-      mockFetch({ ok: true, status: 200, text: "[Leader]" })
+      mockFetch({ ok: true, status: 200, text: "[+]node ok\n[+]leader ok\n[+]store ok" })
       const client = createClient()
       client.destroy()
 

@@ -117,12 +117,29 @@ export type RqliteConfig = {
    * `peer_skipped_host`.
    */
   peerHosts?: string[]
-  /** Maximum number of retry attempts for transient failures. Defaults to `3`. */
+  /**
+   * Maximum number of retries after a transient failure. Defaults to `3`; `0` turns every retry
+   * off.
+   *
+   * A read is retried after a failed connection, a timeout, a cut-off response and an HTTP 502, 503
+   * or 504. A write is retried only when it provably wasn't applied: the connection was never made,
+   * or rqlite answered 503 "leader not found". Retries that wait for a leader don't count here;
+   * `retryBudgetMs` bounds them.
+   */
   maxRetries?: number
   /** Maximum number of leader redirect attempts. Defaults to `5`. */
   maxRedirects?: number
-  /** Base delay in milliseconds for exponential backoff between retries. Defaults to `100`. */
+  /**
+   * Base delay in milliseconds for exponential backoff between retries, which grows to at most a
+   * second. Defaults to `100`.
+   */
   retryBaseDelayMs?: number
+  /**
+   * How long a call may spend on retries, in milliseconds, counted from its first failure. No retry
+   * starts after it, and a retry's timeout is cut to what is left of it, so a call takes at most
+   * about `timeoutMs + retryBudgetMs`. Defaults to the call's `timeoutMs`, and at least `5000`.
+   */
+  retryBudgetMs?: number
   /**
    * Enable cluster discovery via the `/nodes` endpoint.
    *
@@ -455,8 +472,6 @@ export type ClusterNode = {
 export type ReadyResult = {
   /** Whether the node is ready to accept requests. */
   ready: boolean
-  /** Whether the node is the leader. */
-  isLeader: boolean
   /** The base URL of the node that answered: always the configured `host`. */
   url: string
 }
@@ -540,6 +555,8 @@ export type RqliteClientLike = {
   serverVersion: () => Promise<Result<string | undefined, RqliteClientError>>
   /** Check the configured node's `/readyz`, without failover. */
   ready: (options?: ReadyOptions) => Promise<Result<ReadyResult, RqliteClientError>>
+  /** Check whether the configured node is the leader, without failover. */
+  isLeader: (options?: CallOptions) => Promise<Result<boolean, RqliteClientError>>
   /** List the cluster's nodes. */
   nodes: (options?: NodesOptions) => Promise<Result<ClusterNode[], RqliteClientError>>
 }
