@@ -38,56 +38,47 @@ async function main(): Promise<void> {
   // Check if the configured host is ready. This asks localhost:4001 alone: it never fails over,
   // so a node that is down is an error, not another node's answer.
   console.log("--- Node readiness ---")
-  const ready = await client.ready({ timeoutMs: 1000 })
-  if (ready.ok) {
-    console.log(`  ${ready.value.url} ready: ${String(ready.value.ready)}`)
-  } else {
-    console.log(`  Health check failed: ${ready.error.message}`)
+  try {
+    const { ready, url } = await client.ready({ timeoutMs: 1000 })
+    console.log(`  ${url} ready: ${String(ready)}`)
+  } catch (error) {
+    if (!ConnectionError.isError(error)) {
+      throw error
+    }
+    console.log(`  Health check failed: ${error.message}`)
   }
 
   // Check if the configured host is the leader
   const leader = await client.isLeader({ timeoutMs: 1000 })
-  if (leader.ok) {
-    console.log(`  Is leader: ${String(leader.value)}`)
-  }
+  console.log(`  Is leader: ${String(leader)}`)
 
   // Check readiness without requiring a leader (useful during elections)
   console.log("\n--- Readiness without leader ---")
   const noLeader = await client.ready({ noleader: true })
-  if (noLeader.ok) {
-    console.log(`  Ready (no leader required): ${String(noLeader.value.ready)}`)
-  }
+  console.log(`  Ready (no leader required): ${String(noLeader.ready)}`)
 
   // List all nodes in the cluster
   console.log("\n--- Cluster nodes ---")
   const nodes = await client.nodes()
-  if (nodes.ok) {
-    for (const node of nodes.value) {
-      const role = node.leader ? "leader" : "follower"
-      const status = node.reachable ? "reachable" : "unreachable"
-      console.log(
-        `  ${node.id ?? node.addr} (${role}, ${status}) — ${node.apiAddr ?? node.error ?? "no address"}`
-      )
-    }
-  } else {
-    console.log(`  Failed to list nodes: ${nodes.error.message}`)
+  for (const node of nodes) {
+    const role = node.leader ? "leader" : "follower"
+    const reachability = node.reachable ? "reachable" : "unreachable"
+    console.log(
+      `  ${node.id ?? node.addr} (${role}, ${reachability}) — ${node.apiAddr ?? node.error ?? "no address"}`
+    )
   }
 
   // Include non-voter nodes
   console.log("\n--- All nodes (including non-voters) ---")
   const allNodes = await client.nodes({ nonvoters: true })
-  if (allNodes.ok) {
-    console.log(`  Total nodes: ${String(allNodes.value.length)}`)
-  }
+  console.log(`  Total nodes: ${String(allNodes.length)}`)
 
   // Get detailed node status
   console.log("\n--- Node status ---")
   const status = await client.status()
-  if (status.ok) {
-    const store = status.value.store as Record<string, unknown> | undefined
-    if (store !== undefined) {
-      console.log(`  Raft state: ${String(store.raft)}`)
-    }
+  const store = status.store as Record<string, unknown> | undefined
+  if (store !== undefined) {
+    console.log(`  Raft state: ${String(store.raft)}`)
   }
 
   // Disable cluster discovery when a load balancer handles node selection, and list no seeds
@@ -100,7 +91,7 @@ async function main(): Promise<void> {
     timeoutMs: 5000
   })
   const lbReady = await lbClient.ready()
-  console.log(`  Load balancer ready: ${String(lbReady.ok ? lbReady.value.ready : false)}`)
+  console.log(`  Load balancer ready: ${String(lbReady.ready)}`)
 
   // Demonstrate retry behavior on connection failure
   console.log("\n--- Retry on failure ---")
@@ -111,9 +102,13 @@ async function main(): Promise<void> {
     retryBaseDelayMs: 100,
     timeoutMs: 1000
   })
-  const fail = await unreachable.query("SELECT 1")
-  if (!fail.ok && ConnectionError.isError(fail.error)) {
-    console.log(`  Failed after retries across all peers: ${fail.error.message}`)
+  try {
+    await unreachable.query("SELECT 1")
+  } catch (error) {
+    if (!ConnectionError.isError(error)) {
+      throw error
+    }
+    console.log(`  Failed after retries across all peers: ${error.message}`)
   }
 
   console.log("\nDone.")

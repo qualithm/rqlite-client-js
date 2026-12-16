@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { RqliteClient } from "../../client"
 import { PeerHealth } from "../../peer-health"
 import type { RqliteConfig } from "../../types"
+import { settle } from "../settle"
 
 // qualithm/pm#5329: a peer that is down is passed over, not waited on by every request.
 
@@ -43,7 +44,7 @@ function createClient(config: Partial<RqliteConfig> = {}): RqliteClient {
 }
 
 /** Run a call to its end under fake timers, and report how long it took. */
-async function settle<T>(pending: Promise<T>): Promise<{ result: T; elapsedMs: number }> {
+async function timed<T>(pending: Promise<T>): Promise<{ result: T; elapsedMs: number }> {
   const started = Date.now()
   let done: { result: T; elapsedMs: number } | undefined
   void pending.then((result) => {
@@ -69,9 +70,9 @@ describe("a hung first peer", () => {
     const { requests } = cluster("a:4001")
     const client = createClient()
 
-    expect((await settle(client.query("SELECT 1"))).result.ok).toBe(true)
-    const second = await settle(client.query("SELECT 1"))
-    const third = await settle(client.query("SELECT 1"))
+    expect((await timed(settle(client.query("SELECT 1")))).result.ok).toBe(true)
+    const second = await timed(settle(client.query("SELECT 1")))
+    const third = await timed(settle(client.query("SELECT 1")))
 
     expect(second.result.ok && third.result.ok).toBe(true)
     expect(Math.max(second.elapsedMs, third.elapsedMs)).toBeLessThan(TIMEOUT_MS)
@@ -82,37 +83,40 @@ describe("a hung first peer", () => {
     const { requests } = cluster("a:4001")
     const client = createClient()
 
-    expect((await settle(client.execute("DELETE FROM t"))).result).toMatchObject({
+    expect((await timed(settle(client.execute("DELETE FROM t")))).result).toMatchObject({
       ok: false,
       error: { outcomeUnknown: true }
     })
-    expect((await settle(client.execute("DELETE FROM t"))).result.ok).toBe(true)
+    expect((await timed(settle(client.execute("DELETE FROM t")))).result.ok).toBe(true)
     expect(requests).toEqual(["a:4001 /db/execute", "b:4001 /db/execute"])
   })
 
   it("is probed by one request after its cool-down, and preferred again once it answers", async () => {
     const { down, requests } = cluster("a:4001")
     const client = createClient()
-    await settle(client.query("SELECT 1"))
+    await timed(settle(client.query("SELECT 1")))
     down.clear()
     await vi.advanceTimersByTimeAsync(1_000)
     requests.length = 0
 
-    await Promise.all([settle(client.query("SELECT 1")), settle(client.query("SELECT 1"))])
+    await Promise.all([
+      timed(settle(client.query("SELECT 1"))),
+      timed(settle(client.query("SELECT 1")))
+    ])
     expect(requests).toEqual(["a:4001 /db/query", "b:4001 /db/query"])
 
-    await settle(client.query("SELECT 1"))
+    await timed(settle(client.query("SELECT 1")))
     expect(requests.at(-1)).toBe("a:4001 /db/query")
   })
 
   it("is still tried when every peer is failing", async () => {
     const { down, requests } = cluster("a:4001", "b:4001")
     const client = createClient({ maxRetries: 1 })
-    expect((await settle(client.query("SELECT 1"))).result.ok).toBe(false)
+    expect((await timed(settle(client.query("SELECT 1")))).result.ok).toBe(false)
     down.clear()
     requests.length = 0
 
-    expect((await settle(client.query("SELECT 1"))).result.ok).toBe(true)
+    expect((await timed(settle(client.query("SELECT 1")))).result.ok).toBe(true)
     expect(requests).toEqual(["a:4001 /db/query"])
   })
 
@@ -120,22 +124,22 @@ describe("a hung first peer", () => {
     const { down, requests } = cluster("a:4001")
     const client = createClient()
     const controller = new AbortController()
-    const pending = client.query("SELECT 1", undefined, { signal: controller.signal })
+    const pending = settle(client.query("SELECT 1", undefined, { signal: controller.signal }))
     controller.abort()
     await pending
     down.clear()
 
-    await settle(client.query("SELECT 1"))
+    await timed(settle(client.query("SELECT 1")))
     expect(requests).toEqual(["a:4001 /db/query", "a:4001 /db/query"])
   })
 
   it("isn't blamed for a ready() check's short timeout", async () => {
     const { down, requests } = cluster("a:4001")
     const client = createClient()
-    await settle(client.ready({ timeoutMs: 10 }))
+    await timed(settle(client.ready({ timeoutMs: 10 })))
     down.clear()
 
-    await settle(client.query("SELECT 1"))
+    await timed(settle(client.query("SELECT 1")))
     expect(requests.at(-1)).toBe("a:4001 /db/query")
   })
 
@@ -165,7 +169,7 @@ describe("a hung first peer", () => {
     )
     const client = createClient({ hosts: ["b:4001", "c:4001"] })
 
-    await settle(client.query("SELECT 1"))
+    await timed(settle(client.query("SELECT 1")))
 
     const { peerHealth } = client as unknown as { peerHealth: PeerHealth }
     expect(peerHealth.order(["http://b:4001", "http://c:4001"])).toEqual([

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { RqliteClient } from "../../client"
 import { ConfigError } from "../../errors"
+import { settle } from "../settle"
 
 // qualithm/pm#5320: discovery refreshes, retries a failure, and keeps the configured seeds.
 
@@ -67,7 +68,7 @@ describe("discovery refresh", () => {
     ])
     const client = new RqliteClient({ host: "localhost:4001" })
 
-    await client.query("SELECT 1")
+    await settle(client.query("SELECT 1"))
     await vi.waitFor(() => {
       expect(nodesCalls(fetchMock)).toBe(1)
     })
@@ -76,10 +77,10 @@ describe("discovery refresh", () => {
 
     // Not due again straight away, but due after the failure backoff. vi.waitFor moves the fake
     // clock, so times are relative to now.
-    await client.query("SELECT 1")
+    await settle(client.query("SELECT 1"))
     expect(nodesCalls(fetchMock)).toBe(1)
     vi.setSystemTime(Date.now() + 2_000)
-    await client.query("SELECT 1")
+    await settle(client.query("SELECT 1"))
     await vi.waitFor(() => {
       expect(peersOf(client)).toEqual(["http://localhost:4001", "http://localhost:4003"])
     })
@@ -92,7 +93,7 @@ describe("discovery refresh", () => {
     ])
     const client = new RqliteClient({ host: "localhost:4001", discoveryRefreshMs: 30_000 })
 
-    await client.query("SELECT 1")
+    await settle(client.query("SELECT 1"))
     await vi.waitFor(() => {
       expect(peersOf(client)).toEqual(["http://localhost:4001", "http://localhost:4003"])
     })
@@ -100,11 +101,11 @@ describe("discovery refresh", () => {
 
     const refreshedAt = Date.now()
     vi.setSystemTime(refreshedAt + 1_000)
-    await client.query("SELECT 1")
+    await settle(client.query("SELECT 1"))
     expect(nodesCalls(fetchMock)).toBe(1)
 
     vi.setSystemTime(refreshedAt + 31_000)
-    await client.query("SELECT 1")
+    await settle(client.query("SELECT 1"))
     await vi.waitFor(() => {
       expect(peersOf(client)).toEqual([
         "http://localhost:4001",
@@ -118,7 +119,7 @@ describe("discovery refresh", () => {
     cluster([[200, [node(4003), node(4001)]]])
     const client = new RqliteClient({ host: "localhost:4001", hosts: ["localhost:4009"] })
 
-    await client.query("SELECT 1")
+    await settle(client.query("SELECT 1"))
 
     await vi.waitFor(() => {
       expect(peersOf(client)).toEqual([
@@ -137,7 +138,7 @@ describe("discovery refresh", () => {
       peerFilter: (peers) => peers.filter((p) => !p.endsWith(":4005")).reverse()
     })
 
-    await client.query("SELECT 1")
+    await settle(client.query("SELECT 1"))
 
     await vi.waitFor(() => {
       expect(peersOf(client)).toEqual([
@@ -165,7 +166,7 @@ describe("discovery refresh", () => {
     vi.stubGlobal("fetch", fetchMock)
     const client = new RqliteClient({ host: "localhost:4001", retryBaseDelayMs: 0 })
 
-    await client.query("SELECT 1")
+    await settle(client.query("SELECT 1"))
     await vi.waitFor(() => {
       expect(peersOf(client)).toHaveLength(2)
     })
@@ -174,7 +175,7 @@ describe("discovery refresh", () => {
 
     primaryDown = true
     vi.setSystemTime(5_000)
-    expect((await client.query("SELECT 1")).ok).toBe(true)
+    expect((await settle(client.query("SELECT 1"))).ok).toBe(true)
 
     await vi.waitFor(() => {
       expect(nodesCalls(fetchMock)).toBe(3)
@@ -213,7 +214,7 @@ describe("discovery refresh", () => {
 
     for (let i = 0; i < 5; i++) {
       vi.setSystemTime(Date.now() + 1_500)
-      expect((await client.query("SELECT 1")).ok).toBe(true)
+      expect((await settle(client.query("SELECT 1"))).ok).toBe(true)
       await settled(client)
     }
 
@@ -234,21 +235,21 @@ describe("discovery refresh", () => {
     })
     vi.stubGlobal("fetch", fetchMock)
     const client = new RqliteClient({ host: "localhost:4001", retryBaseDelayMs: 0 })
-    await client.query("SELECT 1")
+    await settle(client.query("SELECT 1"))
     await settled(client)
 
     primaryDown = true
     const start = Date.now() + 5_000
     vi.setSystemTime(start)
-    await client.query("SELECT 1")
+    await settle(client.query("SELECT 1"))
     await settled(client)
     vi.setSystemTime(start + 500)
-    await client.query("SELECT 1")
+    await settle(client.query("SELECT 1"))
     await settled(client)
     expect(nodesCalls(fetchMock)).toBe(2)
 
     vi.setSystemTime(start + 1_500)
-    await client.query("SELECT 1")
+    await settle(client.query("SELECT 1"))
     await settled(client)
     expect(nodesCalls(fetchMock)).toBe(3)
   })
@@ -282,7 +283,7 @@ describe("discovery refresh", () => {
       ]
     })
 
-    await client.query("SELECT 1")
+    await settle(client.query("SELECT 1"))
     await settled(client)
 
     expect(peersOf(client)).toEqual(["https://localhost:4001", "https://localhost:4003"])
@@ -302,7 +303,7 @@ describe("discovery refresh", () => {
       }
     })
 
-    await client.query("SELECT 1")
+    await settle(client.query("SELECT 1"))
     await settled(client)
 
     expect(peersOf(client)).toEqual(["http://localhost:4001", "http://localhost:4003"])

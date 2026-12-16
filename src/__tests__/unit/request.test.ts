@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { RqliteClient } from "../../client"
 import { ConnectionError, QueryError } from "../../errors"
-import { isErr, isOk } from "../../result"
 import type { Statement } from "../../types"
+import { isErr, isOk, settle } from "../settle"
 
 // =============================================================================
 // Helpers
@@ -69,10 +69,9 @@ describe("RqliteClient requestBatch", () => {
       })
       const client = createClient()
 
-      const result = await client.requestBatch([
-        ["INSERT INTO foo VALUES(?, ?)", 1, "bar"],
-        ["SELECT * FROM foo"]
-      ])
+      const result = await settle(
+        client.requestBatch([["INSERT INTO foo VALUES(?, ?)", 1, "bar"], ["SELECT * FROM foo"]])
+      )
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -112,7 +111,7 @@ describe("RqliteClient requestBatch", () => {
         data: { results: [{ columns: ["n"], types: ["integer"], values: [[42]] }] }
       })
 
-      const result = await createClient().requestBatch([sql])
+      const result = await settle(createClient().requestBatch([sql]))
 
       expect(isOk(result) && result.value).toEqual([
         { type: "query", columns: ["n"], types: ["integer"], values: [[42]], time: undefined }
@@ -133,11 +132,13 @@ describe("RqliteClient requestBatch", () => {
       })
       const client = createClient()
 
-      const result = await client.requestBatch([
-        ["CREATE TABLE foo (id INTEGER PRIMARY KEY, name TEXT)"],
-        ["INSERT INTO foo VALUES(1, 'bar')"],
-        ["UPDATE foo SET name = 'baz' WHERE id = 1"]
-      ])
+      const result = await settle(
+        client.requestBatch([
+          ["CREATE TABLE foo (id INTEGER PRIMARY KEY, name TEXT)"],
+          ["INSERT INTO foo VALUES(1, 'bar')"],
+          ["UPDATE foo SET name = 'baz' WHERE id = 1"]
+        ])
+      )
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -157,7 +158,7 @@ describe("RqliteClient requestBatch", () => {
       })
       const client = createClient()
 
-      await client.requestBatch([["CREATE TABLE foo (id INTEGER)"]])
+      await settle(client.requestBatch([["CREATE TABLE foo (id INTEGER)"]]))
 
       const url = fetchMock.mock.calls[0]?.[0] as string
       expect(url).toContain("/db/request")
@@ -180,7 +181,7 @@ describe("RqliteClient requestBatch", () => {
         ["INSERT INTO foo VALUES(?, ?)", 1, "bar"],
         ["SELECT * FROM foo"]
       ]
-      await client.requestBatch(statements)
+      await settle(client.requestBatch(statements))
 
       const body = JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string) as unknown[]
       expect(body).toEqual(statements)
@@ -188,7 +189,7 @@ describe("RqliteClient requestBatch", () => {
   })
 
   describe("error handling", () => {
-    it("returns QueryError when rqlite reports a statement error", async () => {
+    it("rejects with QueryError when rqlite reports a statement error", async () => {
       mockFetch({
         ok: true,
         status: 200,
@@ -198,10 +199,9 @@ describe("RqliteClient requestBatch", () => {
       })
       const client = createClient()
 
-      const result = await client.requestBatch([
-        ["INSERT INTO foo VALUES(1)"],
-        ["SELECT * FROM bar"]
-      ])
+      const result = await settle(
+        client.requestBatch([["INSERT INTO foo VALUES(1)"], ["SELECT * FROM bar"]])
+      )
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -210,7 +210,7 @@ describe("RqliteClient requestBatch", () => {
       }
     })
 
-    it("returns ConnectionError when results field is missing", async () => {
+    it("rejects with ConnectionError when results field is missing", async () => {
       mockFetch({
         ok: true,
         status: 200,
@@ -218,7 +218,7 @@ describe("RqliteClient requestBatch", () => {
       })
       const client = createClient()
 
-      const result = await client.requestBatch([["SELECT 1"]])
+      const result = await settle(client.requestBatch([["SELECT 1"]]))
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -235,7 +235,7 @@ describe("RqliteClient requestBatch", () => {
       })
       const client = createClient()
 
-      const result = await client.requestBatch([["INSERT INTO foo VALUES(1)"]])
+      const result = await settle(client.requestBatch([["INSERT INTO foo VALUES(1)"]]))
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -257,7 +257,7 @@ describe("RqliteClient requestBatch", () => {
       })
       const client = createClient()
 
-      const result = await client.requestBatch([["SELECT * FROM foo"]])
+      const result = await settle(client.requestBatch([["SELECT * FROM foo"]]))
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -287,9 +287,11 @@ describe("RqliteClient requestBatch", () => {
       })
       const client = createClient()
 
-      await client.requestBatch([["INSERT INTO foo VALUES(1)"], ["SELECT * FROM foo"]], {
-        transaction: true
-      })
+      await settle(
+        client.requestBatch([["INSERT INTO foo VALUES(1)"], ["SELECT * FROM foo"]], {
+          transaction: true
+        })
+      )
 
       const url = fetchMock.mock.calls[0]?.[0] as string
       expect(url).toContain("transaction=")
@@ -303,7 +305,7 @@ describe("RqliteClient requestBatch", () => {
       })
       const client = createClient()
 
-      await client.requestBatch([["SELECT 1"]], { level: "strong" })
+      await settle(client.requestBatch([["SELECT 1"]], { level: "strong" }))
 
       const url = fetchMock.mock.calls[0]?.[0] as string
       expect(url).toContain("level=strong")
@@ -317,10 +319,12 @@ describe("RqliteClient requestBatch", () => {
       })
       const client = createClient()
 
-      await client.requestBatch([["SELECT 1"]], {
-        level: "none",
-        freshness: { freshness: "1s" }
-      })
+      await settle(
+        client.requestBatch([["SELECT 1"]], {
+          level: "none",
+          freshness: { freshness: "1s" }
+        })
+      )
 
       const url = fetchMock.mock.calls[0]?.[0] as string
       expect(url).toContain("freshness=1s")
@@ -334,10 +338,12 @@ describe("RqliteClient requestBatch", () => {
       })
       const client = createClient()
 
-      await client.requestBatch([["SELECT 1"]], {
-        level: "none",
-        freshness: { freshness: "5s", freshnessStrict: true }
-      })
+      await settle(
+        client.requestBatch([["SELECT 1"]], {
+          level: "none",
+          freshness: { freshness: "5s", freshnessStrict: true }
+        })
+      )
 
       const url = fetchMock.mock.calls[0]?.[0] as string
       expect(url).toContain("freshness=5s")
@@ -352,7 +358,7 @@ describe("RqliteClient requestBatch", () => {
       })
       const client = createClient({ consistencyLevel: "weak" })
 
-      await client.requestBatch([["SELECT 1"]])
+      await settle(client.requestBatch([["SELECT 1"]]))
 
       const url = fetchMock.mock.calls[0]?.[0] as string
       expect(url).toContain("level=weak")
@@ -366,7 +372,7 @@ describe("RqliteClient requestBatch", () => {
       })
       const client = createClient({ consistencyLevel: "weak" })
 
-      await client.requestBatch([["SELECT 1"]], { level: "strong" })
+      await settle(client.requestBatch([["SELECT 1"]], { level: "strong" }))
 
       const url = fetchMock.mock.calls[0]?.[0] as string
       expect(url).toContain("level=strong")
@@ -381,7 +387,7 @@ describe("RqliteClient requestBatch", () => {
       })
       const client = createClient()
 
-      await client.requestBatch([["INSERT INTO foo VALUES(1)"]])
+      await settle(client.requestBatch([["INSERT INTO foo VALUES(1)"]]))
 
       const url = fetchMock.mock.calls[0]?.[0] as string
       expect(url).not.toContain("transaction=")
@@ -402,11 +408,13 @@ describe("RqliteClient requestBatch", () => {
       })
       const client = createClient()
 
-      await client.requestBatch([["INSERT INTO foo VALUES(1)"], ["SELECT * FROM foo"]], {
-        transaction: true,
-        level: "none",
-        freshness: { freshness: "1s", freshnessStrict: true }
-      })
+      await settle(
+        client.requestBatch([["INSERT INTO foo VALUES(1)"], ["SELECT * FROM foo"]], {
+          transaction: true,
+          level: "none",
+          freshness: { freshness: "1s", freshnessStrict: true }
+        })
+      )
 
       const url = fetchMock.mock.calls[0]?.[0] as string
       expect(url).toContain("transaction=")
@@ -417,11 +425,13 @@ describe("RqliteClient requestBatch", () => {
   })
 
   describe("HTTP failure", () => {
-    it("returns error when HTTP request fails", async () => {
+    it("rejects when HTTP request fails", async () => {
       mockFetch({ ok: false, status: 500, text: "internal server error" })
       const client = createClient({ maxRetries: 0 })
 
-      const result = await client.requestBatch([["INSERT INTO foo VALUES(1)"], ["SELECT 1"]])
+      const result = await settle(
+        client.requestBatch([["INSERT INTO foo VALUES(1)"], ["SELECT 1"]])
+      )
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -440,7 +450,7 @@ describe("RqliteClient requestBatch", () => {
       })
       const client = createClient()
 
-      const result = await client.requestBatch(["INSERT INTO foo VALUES(1)"])
+      const result = await settle(client.requestBatch(["INSERT INTO foo VALUES(1)"]))
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -456,7 +466,7 @@ describe("RqliteClient requestBatch", () => {
       })
       const client = createClient()
 
-      const result = await client.requestBatch(["SELECT 1"])
+      const result = await settle(client.requestBatch(["SELECT 1"]))
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -472,7 +482,7 @@ describe("RqliteClient requestBatch", () => {
       })
       const client = createClient()
 
-      const result = await client.requestBatch([42] as unknown as Statement[])
+      const result = await settle(client.requestBatch([42] as unknown as Statement[]))
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {

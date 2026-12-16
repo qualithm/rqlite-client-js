@@ -11,7 +11,7 @@
 
 import { RqliteClient } from "../src/client"
 import { ConnectionError, QueryError, RqliteError } from "../src/errors"
-import { err, isErr, isOk, ok } from "../src/result"
+import { toRows } from "../src/result"
 
 const config = {
   warmupIterations: parseInt(process.env.WARMUP_ITERATIONS ?? "15", 10),
@@ -107,40 +107,19 @@ function main(): void {
 
   const results: BenchmarkResult[] = []
 
-  // Benchmark ok() result creation
-  const okResult = runBenchmark(
-    "ok() creation",
-    () => ok({ lastInsertId: 1, rowsAffected: 1, time: 0.001 }),
+  const page = {
+    columns: ["id", "name"],
+    values: Array.from({ length: 100 }, (_, i) => [i, `row-${String(i)}`])
+  }
+  // Benchmark converting a page of rows to objects
+  const toRowsResult = runBenchmark(
+    "toRows() of 100 rows",
+    () => toRows(page),
     config.benchmarkIterations,
     config.warmupIterations
   )
-  results.push(okResult)
-  formatResult(okResult)
-
-  // Benchmark err() result creation
-  const errResult = runBenchmark(
-    "err() creation",
-    () => err(new ConnectionError("test error")),
-    config.benchmarkIterations,
-    config.warmupIterations
-  )
-  results.push(errResult)
-  formatResult(errResult)
-
-  // Benchmark isOk/isErr type narrowing
-  const okVal = ok(42)
-  const errVal = err(new ConnectionError("fail"))
-  const isCheckResult = runBenchmark(
-    "isOk/isErr check",
-    () => {
-      isOk(okVal)
-      isErr(errVal)
-    },
-    config.benchmarkIterations,
-    config.warmupIterations
-  )
-  results.push(isCheckResult)
-  formatResult(isCheckResult)
+  results.push(toRowsResult)
+  formatResult(toRowsResult)
 
   // Benchmark error class instantiation
   const errorResult = runBenchmark(

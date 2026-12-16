@@ -4,12 +4,17 @@
  * @packageDocumentation
  */
 
-// Result
-export type { DuplicateColumns, Err, Ok, Result, ToRowsOptions } from "./result.js"
-export { err, isErr, isOk, ok, toRows, toRowsPaginated } from "./result.js"
+// Rows
+export type { DuplicateColumns, ToRowsOptions } from "./result.js"
+export { toRows, toRowsPaginated } from "./result.js"
 
 // Errors
-export type { ConnectionStopReason, RqliteClientError, RqliteErrorTag } from "./errors.js"
+export type {
+  ConnectionStopReason,
+  RqliteClientError,
+  RqliteErrorTag,
+  StatementOutcome
+} from "./errors.js"
 export {
   AuthenticationError,
   BatchError,

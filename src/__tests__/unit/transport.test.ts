@@ -4,6 +4,7 @@ import { RqliteClient } from "../../client"
 import { ConnectionError, type RqliteClientError } from "../../errors"
 import type { Result } from "../../result"
 import type { CallOptions, RqliteConfig } from "../../types"
+import { settle } from "../settle"
 
 // qualithm/pm#5339: data requests and ready() go through one transport, so one set of abort and
 // timeout cases holds for both.
@@ -37,8 +38,8 @@ type Call = (
 ) => Promise<Result<unknown, RqliteClientError>>
 
 const CALLS: [name: string, call: Call][] = [
-  ["query()", async (client, options) => client.query("SELECT 1", undefined, options)],
-  ["ready()", async (client, options) => client.ready(options)]
+  ["query()", async (client, options) => settle(client.query("SELECT 1", undefined, options))],
+  ["ready()", async (client, options) => settle(client.ready(options))]
 ]
 
 function connectionError(result: Result<unknown, RqliteClientError>): ConnectionError {
@@ -98,13 +99,16 @@ describe("ready() status mapping", () => {
   it("reports a 503 as not ready", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("", { status: 503 })))
 
-    expect(await createClient().ready()).toMatchObject({ ok: true, value: { ready: false } })
+    expect(await settle(createClient().ready())).toMatchObject({
+      ok: true,
+      value: { ready: false }
+    })
   })
 
   it.each([404, 500])("reports a %i as an error carrying the status and body", async (status) => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("broken", { status })))
 
-    const error = connectionError(await createClient().ready())
+    const error = connectionError(await settle(createClient().ready()))
 
     expect(error.status).toBe(status)
     expect(error.body).toBe("broken")

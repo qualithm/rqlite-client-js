@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest"
 
 import { ConnectionError } from "../../errors"
-import { err } from "../../result"
 import { createMockClient, testFixtures } from "../../testing"
+import { settle } from "../settle"
 
 describe("createMockClient", () => {
   it("returns default execute result and records calls", async () => {
     const mock = createMockClient()
-    const result = await mock.client.execute("INSERT INTO users(name) VALUES(?)", ["Alice"])
+    const result = await settle(mock.client.execute("INSERT INTO users(name) VALUES(?)", ["Alice"]))
 
     expect(result.ok).toBe(true)
     if (result.ok) {
@@ -22,7 +22,7 @@ describe("createMockClient", () => {
 
   it("returns default query result and records calls", async () => {
     const mock = createMockClient()
-    const result = await mock.client.query("SELECT * FROM users")
+    const result = await settle(mock.client.query("SELECT * FROM users"))
 
     expect(result.ok).toBe(true)
     if (result.ok) {
@@ -42,7 +42,7 @@ describe("createMockClient", () => {
       time: 0.005
     })
 
-    const result = await mock.client.query("SELECT COUNT(*) FROM users")
+    const result = await settle(mock.client.query("SELECT COUNT(*) FROM users"))
     expect(result.ok).toBe(true)
     if (result.ok) {
       expect(result.value.values).toEqual([[42]])
@@ -53,7 +53,7 @@ describe("createMockClient", () => {
     const mock = createMockClient()
     mock.setExecuteResult({ lastInsertId: 99, rowsAffected: 3, time: 0.01 })
 
-    const result = await mock.client.execute("UPDATE users SET active = 1")
+    const result = await settle(mock.client.execute("UPDATE users SET active = 1"))
     expect(result.ok).toBe(true)
     if (result.ok) {
       expect(result.value.lastInsertId).toBe(99)
@@ -63,9 +63,9 @@ describe("createMockClient", () => {
 
   it("records status, ready, and nodes calls", async () => {
     const mock = createMockClient()
-    await mock.client.status()
-    await mock.client.ready()
-    await mock.client.nodes()
+    await settle(mock.client.status())
+    await settle(mock.client.ready())
+    await settle(mock.client.nodes())
 
     expect(mock.calls).toHaveLength(3)
     expect(mock.calls[0].method).toBe("status")
@@ -77,7 +77,7 @@ describe("createMockClient", () => {
     const mock = createMockClient()
     mock.setStatusResult({ store: { raft: { state: "Leader" } } })
 
-    const result = await mock.client.status()
+    const result = await settle(mock.client.status())
     expect(result.ok).toBe(true)
     if (result.ok) {
       expect(result.value).toEqual({ store: { raft: { state: "Leader" } } })
@@ -88,7 +88,7 @@ describe("createMockClient", () => {
     const mock = createMockClient()
     mock.setReadyResult({ ready: false, url: "http://localhost:4001" })
 
-    const result = await mock.client.ready()
+    const result = await settle(mock.client.ready())
     expect(result.ok).toBe(true)
     if (result.ok) {
       expect(result.value.ready).toBe(false)
@@ -117,7 +117,7 @@ describe("createMockClient", () => {
     ]
     mock.setNodesResult(nodes)
 
-    const result = await mock.client.nodes()
+    const result = await settle(mock.client.nodes())
     expect(result.ok).toBe(true)
     if (result.ok) {
       expect(result.value).toHaveLength(2)
@@ -127,12 +127,12 @@ describe("createMockClient", () => {
 
   it("error override applies to all methods", async () => {
     const mock = createMockClient()
-    mock.setError(err(new ConnectionError("down")))
+    mock.setError(new ConnectionError("down"))
 
-    const executeResult = await mock.client.execute("INSERT INTO x VALUES(1)")
-    const statusResult = await mock.client.status()
-    const readyResult = await mock.client.ready()
-    const nodesResult = await mock.client.nodes()
+    const executeResult = await settle(mock.client.execute("INSERT INTO x VALUES(1)"))
+    const statusResult = await settle(mock.client.status())
+    const readyResult = await settle(mock.client.ready())
+    const nodesResult = await settle(mock.client.nodes())
 
     expect(executeResult.ok).toBe(false)
     expect(statusResult.ok).toBe(false)
@@ -142,18 +142,18 @@ describe("createMockClient", () => {
 
   it("clears recorded calls", async () => {
     const mock = createMockClient()
-    await mock.client.query("SELECT 1")
+    await settle(mock.client.query("SELECT 1"))
     expect(mock.calls).toHaveLength(1)
 
     mock.clear()
     expect(mock.calls).toHaveLength(0)
   })
 
-  it("returns error when error override is set", async () => {
+  it("throws the error when error override is set", async () => {
     const mock = createMockClient()
-    mock.setError(err(new ConnectionError("connection refused")))
+    mock.setError(new ConnectionError("connection refused"))
 
-    const result = await mock.client.query("SELECT 1")
+    const result = await settle(mock.client.query("SELECT 1"))
     expect(result.ok).toBe(false)
     if (!result.ok) {
       expect(result.error.message).toBe("connection refused")
@@ -162,10 +162,10 @@ describe("createMockClient", () => {
 
   it("clears error override", async () => {
     const mock = createMockClient()
-    mock.setError(err(new ConnectionError("connection refused")))
+    mock.setError(new ConnectionError("connection refused"))
     mock.clearError()
 
-    const result = await mock.client.query("SELECT 1")
+    const result = await settle(mock.client.query("SELECT 1"))
     expect(result.ok).toBe(true)
   })
 })
@@ -199,15 +199,12 @@ describe("testFixtures", () => {
 describe("isolation", () => {
   it("hands each call a copy, so mutating a result leaves the next mock's rows alone", async () => {
     const first = await createMockClient().client.query("SELECT 1")
-    if (!first.ok) {
-      throw new Error("expected a result")
-    }
-    first.value.values.push([3, "Eve", "eve@example.com"])
-    first.value.values[0][1] = "Mallory"
+    first.values.push([3, "Eve", "eve@example.com"])
+    first.values[0][1] = "Mallory"
 
     const second = await createMockClient().client.query("SELECT 1")
 
-    expect(second.ok && second.value.values).toEqual([
+    expect(second.values).toEqual([
       [1, "Alice", "alice@example.com"],
       [2, "Bob", "bob@example.com"]
     ])
@@ -220,11 +217,11 @@ describe("isolation", () => {
     mock.setQueryResult(rows)
     rows.values.push([2])
 
-    const first = await mock.client.query("SELECT id")
+    const first = await settle(mock.client.query("SELECT id"))
     if (first.ok) {
       first.value.values.push([3])
     }
-    const second = await mock.client.query("SELECT id")
+    const second = await settle(mock.client.query("SELECT id"))
 
     expect(second.ok && second.value.values).toEqual([[1]])
   })
@@ -237,13 +234,11 @@ describe("isolation", () => {
     }).toThrow(TypeError)
   })
 
-  it("returns a stored error as is", async () => {
+  it("throws a stored error as is", async () => {
     const mock = createMockClient()
-    const error = err(new ConnectionError("down"))
+    const error = new ConnectionError("down")
     mock.setError(error)
 
-    const result = await mock.client.query("SELECT 1")
-
-    expect(result).toBe(error)
+    await expect(mock.client.query("SELECT 1")).rejects.toBe(error)
   })
 })

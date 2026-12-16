@@ -10,8 +10,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { RqliteClient } from "../../client"
 import { QueryError } from "../../errors"
-import { isErr, isOk } from "../../result"
 import type { Statement } from "../../types"
+import { isErr, isOk, settle } from "../settle"
 
 // =============================================================================
 // Helpers
@@ -60,7 +60,7 @@ describe("SQL parameterisation properties", () => {
           const { getBody } = captureFetchBody()
           const client = new RqliteClient({ host: "localhost:4001" })
 
-          await client.execute("INSERT INTO t(v) VALUES(?)", [value])
+          await settle(client.execute("INSERT INTO t(v) VALUES(?)", [value]))
 
           const body = getBody() as unknown[][]
           expect(body[0]).toEqual(["INSERT INTO t(v) VALUES(?)", value])
@@ -74,7 +74,7 @@ describe("SQL parameterisation properties", () => {
           const { fetchMock, getBody } = captureFetchBody()
           const client = new RqliteClient({ host: "localhost:4001" })
 
-          const result = await client.execute("INSERT INTO t(v) VALUES(?)", [value])
+          const result = await settle(client.execute("INSERT INTO t(v) VALUES(?)", [value]))
 
           if (/\p{Cs}/u.test(value)) {
             expect(isErr(result) && result.error).toBeInstanceOf(QueryError)
@@ -102,7 +102,7 @@ describe("SQL parameterisation properties", () => {
             const { fetchMock, getBody } = captureFetchBody()
             const client = new RqliteClient({ host: "localhost:4001" })
 
-            const result = await client.execute("INSERT INTO t(v) VALUES(?)", [value])
+            const result = await settle(client.execute("INSERT INTO t(v) VALUES(?)", [value]))
 
             if (Number.isFinite(value)) {
               expect((getBody() as unknown[][])[0]).toEqual(["INSERT INTO t(v) VALUES(?)", value])
@@ -121,7 +121,7 @@ describe("SQL parameterisation properties", () => {
           const { getBody } = captureFetchBody()
           const client = new RqliteClient({ host: "localhost:4001" })
 
-          await client.execute("INSERT INTO t(v) VALUES(?)", [value])
+          await settle(client.execute("INSERT INTO t(v) VALUES(?)", [value]))
 
           const body = getBody() as unknown[][]
           expect(body[0]).toEqual(["INSERT INTO t(v) VALUES(?)", value])
@@ -133,7 +133,7 @@ describe("SQL parameterisation properties", () => {
       const { getBody } = captureFetchBody()
       const client = new RqliteClient({ host: "localhost:4001" })
 
-      await client.execute("INSERT INTO t(v) VALUES(?)", [null])
+      await settle(client.execute("INSERT INTO t(v) VALUES(?)", [null]))
 
       const body = getBody() as unknown[][]
       expect(body[0]).toEqual(["INSERT INTO t(v) VALUES(?)", null])
@@ -151,7 +151,7 @@ describe("SQL parameterisation properties", () => {
             const { getBody } = captureFetchBody()
             const client = new RqliteClient({ host: "localhost:4001" })
 
-            await client.execute("INSERT INTO t(a, b, c) VALUES(?, ?, ?)", [a, b, c])
+            await settle(client.execute("INSERT INTO t(a, b, c) VALUES(?, ?, ?)", [a, b, c]))
 
             const body = getBody() as unknown[][]
             expect(body[0]).toEqual(["INSERT INTO t(a, b, c) VALUES(?, ?, ?)", a, b, c])
@@ -180,7 +180,7 @@ describe("SQL parameterisation properties", () => {
         const { getBody } = captureFetchBody()
         const client = new RqliteClient({ host: "localhost:4001" })
 
-        await client.execute("INSERT INTO t(v) VALUES(?)", [value])
+        await settle(client.execute("INSERT INTO t(v) VALUES(?)", [value]))
 
         const body = getBody() as unknown[][]
         expect(body[0][1]).toBe(value)
@@ -193,7 +193,7 @@ describe("SQL parameterisation properties", () => {
           const { getBody } = captureFetchBody()
           const client = new RqliteClient({ host: "localhost:4001" })
 
-          await client.execute("INSERT INTO t(v) VALUES(?)", [value])
+          await settle(client.execute("INSERT INTO t(v) VALUES(?)", [value]))
 
           const body = getBody() as unknown[][]
           expect(body[0][1]).toBe(value)
@@ -207,7 +207,7 @@ describe("SQL parameterisation properties", () => {
           const { getBody } = captureFetchBody()
           const client = new RqliteClient({ host: "localhost:4001" })
 
-          await client.execute("INSERT INTO t(v) VALUES(?)", [value])
+          await settle(client.execute("INSERT INTO t(v) VALUES(?)", [value]))
 
           const body = getBody() as unknown[][]
           expect(body[0][1]).toBe(value)
@@ -228,7 +228,7 @@ describe("SQL parameterisation properties", () => {
             const statements = rows.map(
               ([name, id]): Statement => ["INSERT INTO t(name, id) VALUES(?, ?)", name, id]
             )
-            await client.executeBatch(statements)
+            await settle(client.executeBatch(statements))
 
             const body = getBody() as unknown[][]
             expect(body).toHaveLength(rows.length)
@@ -263,7 +263,7 @@ describe("SQL parameterisation properties", () => {
             vi.stubGlobal("fetch", fetchMock)
             const client = new RqliteClient({ host: "localhost:4001" })
 
-            const result = await client.query("SELECT * FROM t WHERE v = ?", [value])
+            const result = await settle(client.query("SELECT * FROM t WHERE v = ?", [value]))
 
             expect(isOk(result)).toBe(true)
 

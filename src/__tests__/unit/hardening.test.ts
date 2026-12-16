@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { RqliteClient } from "../../client"
 import { ConfigError, ConnectionError } from "../../errors"
-import { isErr, isOk } from "../../result"
 import type { RqliteConfig } from "../../types"
+import { isErr, isOk, settle } from "../settle"
 
 // =============================================================================
 // Helpers
@@ -85,9 +85,11 @@ describe("client hardening", () => {
       const client = createClient({ maxRetries: 0 })
       const controller = new AbortController()
 
-      const resultPromise = client.execute("INSERT INTO foo VALUES(1)", undefined, {
-        signal: controller.signal
-      })
+      const resultPromise = settle(
+        client.execute("INSERT INTO foo VALUES(1)", undefined, {
+          signal: controller.signal
+        })
+      )
 
       // Abort after a short delay
       await vi.advanceTimersByTimeAsync(10)
@@ -117,9 +119,11 @@ describe("client hardening", () => {
       const client = createClient({ maxRetries: 0 })
       const controller = new AbortController()
 
-      const resultPromise = client.query("SELECT * FROM foo", undefined, {
-        signal: controller.signal
-      })
+      const resultPromise = settle(
+        client.query("SELECT * FROM foo", undefined, {
+          signal: controller.signal
+        })
+      )
 
       await vi.advanceTimersByTimeAsync(10)
       controller.abort()
@@ -152,9 +156,11 @@ describe("client hardening", () => {
       const controller = new AbortController()
       controller.abort() // Already aborted
 
-      const resultPromise = client.execute("INSERT INTO foo VALUES(1)", undefined, {
-        signal: controller.signal
-      })
+      const resultPromise = settle(
+        client.execute("INSERT INTO foo VALUES(1)", undefined, {
+          signal: controller.signal
+        })
+      )
       await vi.advanceTimersByTimeAsync(10)
       const result = await resultPromise
 
@@ -178,9 +184,10 @@ describe("client hardening", () => {
       const client = createClient({ maxRetries: 0 })
       const controller = new AbortController()
 
-      const resultPromise = client.requestBatch(
-        [["INSERT INTO foo VALUES(1)"], ["SELECT * FROM foo"]],
-        { signal: controller.signal }
+      const resultPromise = settle(
+        client.requestBatch([["INSERT INTO foo VALUES(1)"], ["SELECT * FROM foo"]], {
+          signal: controller.signal
+        })
       )
 
       await vi.advanceTimersByTimeAsync(10)
@@ -206,7 +213,7 @@ describe("client hardening", () => {
       const client = createClient({ maxRetries: 0 })
       const controller = new AbortController()
 
-      const resultPromise = client.ready({ signal: controller.signal })
+      const resultPromise = settle(client.ready({ signal: controller.signal }))
 
       await vi.advanceTimersByTimeAsync(10)
       controller.abort()
@@ -234,7 +241,7 @@ describe("client hardening", () => {
       vi.stubGlobal("fetch", fetchMock)
       const client = createClient()
 
-      const result = await client.execute("INSERT INTO foo VALUES(1)")
+      const result = await settle(client.execute("INSERT INTO foo VALUES(1)"))
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -256,7 +263,7 @@ describe("client hardening", () => {
       vi.stubGlobal("fetch", fetchMock)
       const client = createClient()
 
-      const result = await client.execute("INSERT INTO foo VALUES(1)")
+      const result = await settle(client.execute("INSERT INTO foo VALUES(1)"))
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -275,7 +282,7 @@ describe("client hardening", () => {
       vi.stubGlobal("fetch", fetchMock)
       const client = createClient()
 
-      const result = await client.execute("INSERT INTO foo VALUES(1)")
+      const result = await settle(client.execute("INSERT INTO foo VALUES(1)"))
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -303,7 +310,7 @@ describe("client hardening", () => {
       vi.stubGlobal("fetch", fetchMock)
       const client = createClient()
 
-      const resultPromise = client.execute("INSERT INTO foo VALUES(1)")
+      const resultPromise = settle(client.execute("INSERT INTO foo VALUES(1)"))
       await vi.advanceTimersByTimeAsync(200)
       const result = await resultPromise
 
@@ -331,7 +338,7 @@ describe("client hardening", () => {
       vi.stubGlobal("fetch", fetchMock)
       const client = createClient()
 
-      const resultPromise = client.execute("INSERT INTO foo VALUES(1)")
+      const resultPromise = settle(client.execute("INSERT INTO foo VALUES(1)"))
       await vi.advanceTimersByTimeAsync(200)
       const result = await resultPromise
 
@@ -349,7 +356,7 @@ describe("client hardening", () => {
       vi.stubGlobal("fetch", fetchMock)
       const client = createClient({ tls: true })
 
-      const result = await client.execute("INSERT INTO foo VALUES(1)")
+      const result = await settle(client.execute("INSERT INTO foo VALUES(1)"))
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -377,7 +384,7 @@ describe("client hardening", () => {
       vi.stubGlobal("fetch", fetchMock)
       const client = createClient({ tls: true })
 
-      const resultPromise = client.execute("INSERT INTO foo VALUES(1)")
+      const resultPromise = settle(client.execute("INSERT INTO foo VALUES(1)"))
       await vi.advanceTimersByTimeAsync(200)
       const result = await resultPromise
 
@@ -395,7 +402,7 @@ describe("client hardening", () => {
       vi.stubGlobal("fetch", fetchMock)
       const client = createClient()
 
-      const result = await client.execute("INSERT INTO foo VALUES(1)")
+      const result = await settle(client.execute("INSERT INTO foo VALUES(1)"))
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -415,7 +422,7 @@ describe("client hardening", () => {
         auth: { username: "admin", password: "secret" }
       })
 
-      await client.get("/status")
+      await settle(client.get("/status"))
 
       const headers = fetchMock.mock.calls[0]?.[1]?.headers as Record<string, string>
       // Standard base64 encoding of "admin:secret"
@@ -428,7 +435,7 @@ describe("client hardening", () => {
         auth: { username: "admin", password: "contraseña" }
       })
 
-      await client.get("/status")
+      await settle(client.get("/status"))
 
       const headers = fetchMock.mock.calls[0]?.[1]?.headers as Record<string, string>
       expect(headers.Authorization).toMatch(/^Basic /)
@@ -441,7 +448,7 @@ describe("client hardening", () => {
         auth: { username: "user", password: "🔐pass" }
       })
 
-      await client.get("/status")
+      await settle(client.get("/status"))
 
       const headers = fetchMock.mock.calls[0]?.[1]?.headers as Record<string, string>
       expect(headers.Authorization).toMatch(/^Basic /)
@@ -453,7 +460,7 @@ describe("client hardening", () => {
         auth: { username: "admin", password: "pässwörd" }
       })
 
-      await client.get("/status")
+      await settle(client.get("/status"))
 
       const headers = fetchMock.mock.calls[0]?.[1]?.headers as Record<string, string>
       const encoded = headers.Authorization.replace("Basic ", "")
@@ -481,12 +488,12 @@ describe("client hardening", () => {
       expect(client.destroyed).toBe(true)
     })
 
-    it("returns error on request after destroy", async () => {
+    it("rejects on request after destroy", async () => {
       mockFetch({ ok: true, status: 200 })
       const client = createClient()
       client.destroy()
 
-      const result = await client.execute("INSERT INTO foo VALUES(1)")
+      const result = await settle(client.execute("INSERT INTO foo VALUES(1)"))
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -495,12 +502,12 @@ describe("client hardening", () => {
       }
     })
 
-    it("returns error on query after destroy", async () => {
+    it("rejects on query after destroy", async () => {
       mockFetch({ ok: true, status: 200 })
       const client = createClient()
       client.destroy()
 
-      const result = await client.query("SELECT * FROM foo")
+      const result = await settle(client.query("SELECT * FROM foo"))
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -508,12 +515,12 @@ describe("client hardening", () => {
       }
     })
 
-    it("returns error on ready() after destroy", async () => {
+    it("rejects on ready() after destroy", async () => {
       mockFetch({ ok: true, status: 200, text: "[+]node ok\n[+]leader ok\n[+]store ok" })
       const client = createClient()
       client.destroy()
 
-      const result = await client.ready()
+      const result = await settle(client.ready())
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -534,7 +541,7 @@ describe("client hardening", () => {
       )
       const client = createClient({ maxRetries: 0 })
 
-      const resultPromise = client.execute("INSERT INTO foo VALUES(1)")
+      const resultPromise = settle(client.execute("INSERT INTO foo VALUES(1)"))
 
       await vi.advanceTimersByTimeAsync(10)
       client.destroy()
@@ -553,7 +560,7 @@ describe("client hardening", () => {
       const client = createClient()
       client.destroy()
 
-      await client.get("/status")
+      await settle(client.get("/status"))
 
       expect(fetchMock).not.toHaveBeenCalled()
     })
@@ -582,7 +589,9 @@ describe("client hardening", () => {
       const client = createClient()
       const controller = new AbortController()
 
-      const resultPromise = client.query("SELECT 1", undefined, { signal: controller.signal })
+      const resultPromise = settle(
+        client.query("SELECT 1", undefined, { signal: controller.signal })
+      )
       await vi.advanceTimersByTimeAsync(10)
       controller.abort()
       await vi.advanceTimersByTimeAsync(60_000)
@@ -601,7 +610,7 @@ describe("client hardening", () => {
       const fetchMock = hangingFetch()
       const client = createClient()
 
-      const resultPromise = client.query("SELECT 1")
+      const resultPromise = settle(client.query("SELECT 1"))
       await vi.advanceTimersByTimeAsync(10)
       client.destroy()
       await vi.advanceTimersByTimeAsync(60_000)
@@ -620,7 +629,7 @@ describe("client hardening", () => {
       const fetchMock = hangingFetch()
       const client = createClient({ timeoutMs: 1_000 })
 
-      const resultPromise = client.query("SELECT 1")
+      const resultPromise = settle(client.query("SELECT 1"))
       await vi.advanceTimersByTimeAsync(60_000)
       const result = await resultPromise
 
@@ -637,7 +646,7 @@ describe("client hardening", () => {
       const fetchMock = hangingFetch()
       const client = createClient({ timeoutMs: 1_000 })
 
-      const resultPromise = client.execute("INSERT INTO foo VALUES(1)")
+      const resultPromise = settle(client.execute("INSERT INTO foo VALUES(1)"))
       await vi.advanceTimersByTimeAsync(60_000)
       const result = await resultPromise
 
@@ -655,7 +664,9 @@ describe("client hardening", () => {
       const client = createClient({ timeoutMs: 1_000, retryBaseDelayMs: 5_000 })
       const controller = new AbortController()
 
-      const resultPromise = client.query("SELECT 1", undefined, { signal: controller.signal })
+      const resultPromise = settle(
+        client.query("SELECT 1", undefined, { signal: controller.signal })
+      )
       await vi.advanceTimersByTimeAsync(1_100)
       controller.abort()
       await vi.advanceTimersByTimeAsync(60_000)
@@ -756,7 +767,7 @@ describe("leader redirect pinning", () => {
       )
       const client = new RqliteClient({ host: "localhost:4001", auth: AUTH, clusterDiscovery })
 
-      const result = await client.query("SELECT secret FROM t WHERE id = ?", [1])
+      const result = await settle(client.query("SELECT secret FROM t WHERE id = ?", [1]))
 
       expect(result.ok).toBe(false)
       if (!result.ok) {
@@ -781,7 +792,7 @@ describe("leader redirect pinning", () => {
       clusterDiscovery: false
     })
 
-    expect((await client.query("SELECT 1")).ok).toBe(true)
+    expect((await settle(client.query("SELECT 1"))).ok).toBe(true)
     expect(callsTo(fetchMock, "localhost:4002")).toHaveLength(1)
     expect(authOf(fetchMock, "localhost:4002")).toBe(`Basic ${btoa("u:p")}`)
   })
@@ -793,7 +804,7 @@ describe("leader redirect pinning", () => {
     )
     const client = new RqliteClient({ host: "localhost:4001", auth: AUTH })
 
-    expect((await client.query("SELECT 1")).ok).toBe(true)
+    expect((await settle(client.query("SELECT 1"))).ok).toBe(true)
     expect(nodesCallsOf(fetchMock)).toEqual([
       "http://localhost:4001/nodes?timeout=8000ms&retries=0"
     ])
@@ -812,7 +823,7 @@ describe("leader redirect pinning", () => {
       peerFilter: (peers) => peers.filter((p) => p.includes("localhost"))
     })
 
-    expect((await client.query("SELECT 1")).ok).toBe(true)
+    expect((await settle(client.query("SELECT 1"))).ok).toBe(true)
     await settled(client)
     expect((client as unknown as { peers: string[] }).peers).toEqual(["http://localhost:4001"])
   })
@@ -824,7 +835,7 @@ describe("leader redirect pinning", () => {
     )
     const client = new RqliteClient({ host: "localhost:4001", hosts: ["localhost:4002"] })
 
-    expect((await client.query("SELECT 1")).ok).toBe(true)
+    expect((await settle(client.query("SELECT 1"))).ok).toBe(true)
     await vi.waitFor(() => {
       expect(nodesCallsOf(fetchMock)).toHaveLength(1)
     })
@@ -854,9 +865,9 @@ describe("leader redirect pinning", () => {
     vi.stubGlobal("fetch", fetchMock)
     const client = new RqliteClient({ host: "localhost:4001" })
 
-    expect((await client.query("SELECT 1")).ok).toBe(true)
+    expect((await settle(client.query("SELECT 1"))).ok).toBe(true)
     redirect = true
-    const pending = client.query("SELECT 1")
+    const pending = settle(client.query("SELECT 1"))
     await vi.waitFor(() => {
       expect(fetchMock.mock.calls.length).toBe(3)
     })
@@ -873,12 +884,12 @@ describe("leader redirect pinning", () => {
     )
     const client = new RqliteClient({ host: "localhost:4001" })
 
-    expect((await client.query("SELECT 1")).ok).toBe(false)
-    expect((await client.query("SELECT 1")).ok).toBe(false)
+    expect((await settle(client.query("SELECT 1"))).ok).toBe(false)
+    expect((await settle(client.query("SELECT 1"))).ok).toBe(false)
     expect(nodesCallsOf(fetchMock)).toHaveLength(1)
 
     vi.setSystemTime(Date.now() + 1_500)
-    expect((await client.query("SELECT 1")).ok).toBe(false)
+    expect((await settle(client.query("SELECT 1"))).ok).toBe(false)
     expect(nodesCallsOf(fetchMock)).toHaveLength(2)
     expect(callsTo(fetchMock, "evil.example:4001")).toEqual([])
   })
@@ -906,7 +917,7 @@ describe("leader redirect pinning", () => {
       }
     )
     const client = new RqliteClient({ host: "localhost:4001", retryBaseDelayMs: 0 })
-    expect((await client.query("SELECT 1")).ok).toBe(true)
+    expect((await settle(client.query("SELECT 1"))).ok).toBe(true)
     await vi.waitFor(() => {
       expect((client as unknown as { peers: string[] }).peers).toHaveLength(2)
     })
@@ -914,7 +925,7 @@ describe("leader redirect pinning", () => {
 
     primaryDown = true
     vi.setSystemTime(Date.now() + 5_000)
-    const result = await client.query("SELECT 1")
+    const result = await settle(client.query("SELECT 1"))
     await settled(client)
 
     expect(result.ok).toBe(false)
@@ -937,13 +948,13 @@ describe("leader redirect pinning", () => {
     )
     const client = new RqliteClient({ host: "localhost:4001" })
 
-    await client.query("SELECT 1")
+    await settle(client.query("SELECT 1"))
     vi.setSystemTime(Date.now() + 1_100)
-    await client.query("SELECT 1")
+    await settle(client.query("SELECT 1"))
     expect(nodesCallsOf(fetchMock)).toHaveLength(2)
 
     vi.setSystemTime(Date.now() + 1_200)
-    await client.query("SELECT 1")
+    await settle(client.query("SELECT 1"))
     expect(nodesCallsOf(fetchMock)).toHaveLength(2)
     expect(callsTo(fetchMock, "evil.example:4001")).toEqual([])
   })
@@ -960,7 +971,7 @@ describe("leader redirect pinning", () => {
       clusterDiscovery: false
     })
 
-    expect((await client.query("SELECT 1")).ok).toBe(followed)
+    expect((await settle(client.query("SELECT 1"))).ok).toBe(followed)
     expect(callsTo(fetchMock, new URL(location).host)).toHaveLength(followed ? 1 : 0)
   })
 
@@ -987,7 +998,7 @@ describe("leader redirect pinning", () => {
       logger: { warn }
     })
 
-    expect((await client.query("SELECT 1")).ok).toBe(true)
+    expect((await settle(client.query("SELECT 1"))).ok).toBe(true)
     await vi.waitFor(() => {
       expect((client as unknown as { peers: string[] }).peers).toHaveLength(2)
     })
@@ -1002,7 +1013,7 @@ describe("leader redirect pinning", () => {
 
     redirect = true
     vi.setSystemTime(Date.now() + 1_500)
-    const result = await client.query("SELECT 1")
+    const result = await settle(client.query("SELECT 1"))
     expect(result.ok).toBe(false)
     expect(callsTo(fetchMock, "evil.example:4001")).toEqual([])
   })
@@ -1018,7 +1029,7 @@ describe("leader redirect pinning", () => {
       peerFilter: (peers) => [...peers, "http://evil.example:4001"]
     })
 
-    expect((await client.query("SELECT 1")).ok).toBe(true)
+    expect((await settle(client.query("SELECT 1"))).ok).toBe(true)
     await settled(client)
     expect((client as unknown as { peers: string[] }).peers).toEqual([
       "http://a.rqlite.internal:4001"
@@ -1048,7 +1059,7 @@ describe("leader redirect pinning", () => {
       redirectHosts: [entry]
     })
 
-    const result = await client.query("SELECT 1")
+    const result = await settle(client.query("SELECT 1"))
 
     expect(result.ok).toBe(followed)
     expect(callsTo(fetchMock, new URL(location).host)).toHaveLength(followed ? 1 : 0)

@@ -2,6 +2,7 @@ import { describe, expect, expectTypeOf, it, vi } from "vitest"
 
 import { RqliteClient } from "../../client"
 import type { ConsistencyLevel, FetchFunction, FreshnessOptions } from "../../types"
+import { settle } from "../settle"
 
 // qualithm/pm#5346: every read level rqlite has can be named, and reaches it.
 
@@ -23,8 +24,8 @@ async function sentParams(
   })
   const result =
     method === "query"
-      ? await client.query("SELECT 1", undefined, { level })
-      : await client.requestBatch(["SELECT 1"], { level })
+      ? await settle(client.query("SELECT 1", undefined, { level }))
+      : await settle(client.requestBatch(["SELECT 1"], { level }))
   expect(result.ok).toBe(true)
   return new URL(fetchMock.mock.calls[0]?.[0] as string).searchParams
 }

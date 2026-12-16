@@ -55,12 +55,8 @@ async function main(): Promise<void> {
     fetch: customFetch
   })
 
-  const result = await client.ready()
-  if (result.ok) {
-    console.log(`  Node ready: ${String(result.value.ready)}`)
-  } else {
-    console.log(`  Connection failed: ${result.error.message}`)
-  }
+  const { ready } = await client.ready()
+  console.log(`  Node ready: ${String(ready)}`)
 
   console.log("\nDone.")
 }

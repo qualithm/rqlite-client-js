@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { RqliteClient } from "../../client"
 import { ConnectionError, QueryError } from "../../errors"
-import { isErr, isOk } from "../../result"
+import { isErr, isOk, settle } from "../settle"
 
 // =============================================================================
 // Helpers
@@ -70,7 +70,7 @@ describe("RqliteClient query", () => {
       })
       const client = createClient()
 
-      const result = await client.query("SELECT * FROM foo")
+      const result = await settle(client.query("SELECT * FROM foo"))
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -101,7 +101,7 @@ describe("RqliteClient query", () => {
       })
       const client = createClient()
 
-      const result = await client.query("SELECT * FROM foo WHERE id = ?", [1])
+      const result = await settle(client.query("SELECT * FROM foo WHERE id = ?", [1]))
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -122,13 +122,13 @@ describe("RqliteClient query", () => {
       })
       const client = createClient()
 
-      await client.query("SELECT 1")
+      await settle(client.query("SELECT 1"))
 
       const body = JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string) as unknown[]
       expect(body).toEqual([["SELECT 1"]])
     })
 
-    it("returns QueryError when rqlite reports a statement error", async () => {
+    it("rejects with QueryError when rqlite reports a statement error", async () => {
       mockFetch({
         ok: true,
         status: 200,
@@ -138,7 +138,7 @@ describe("RqliteClient query", () => {
       })
       const client = createClient()
 
-      const result = await client.query("SELEC * FROM foo")
+      const result = await settle(client.query("SELEC * FROM foo"))
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -147,7 +147,7 @@ describe("RqliteClient query", () => {
       }
     })
 
-    it("returns ConnectionError on empty response", async () => {
+    it("rejects with ConnectionError on empty response", async () => {
       mockFetch({
         ok: true,
         status: 200,
@@ -155,7 +155,7 @@ describe("RqliteClient query", () => {
       })
       const client = createClient()
 
-      const result = await client.query("SELECT * FROM foo")
+      const result = await settle(client.query("SELECT * FROM foo"))
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -164,7 +164,7 @@ describe("RqliteClient query", () => {
       }
     })
 
-    it("returns ConnectionError when results field is missing", async () => {
+    it("rejects with ConnectionError when results field is missing", async () => {
       mockFetch({
         ok: true,
         status: 200,
@@ -172,7 +172,7 @@ describe("RqliteClient query", () => {
       })
       const client = createClient()
 
-      const result = await client.query("SELECT * FROM foo")
+      const result = await settle(client.query("SELECT * FROM foo"))
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -189,7 +189,7 @@ describe("RqliteClient query", () => {
       })
       const client = createClient()
 
-      const result = await client.query("SELECT * FROM empty_table")
+      const result = await settle(client.query("SELECT * FROM empty_table"))
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -208,7 +208,7 @@ describe("RqliteClient query", () => {
       })
       const client = createClient()
 
-      await client.query("SELECT 1")
+      await settle(client.query("SELECT 1"))
 
       const url = fetchMock.mock.calls[0]?.[0] as string
       expect(url).toContain("/db/query")
@@ -239,10 +239,9 @@ describe("RqliteClient query", () => {
       })
       const client = createClient()
 
-      const result = await client.queryBatch([
-        ["SELECT * FROM foo WHERE id = ?", 1],
-        ["SELECT COUNT(*) FROM foo"]
-      ])
+      const result = await settle(
+        client.queryBatch([["SELECT * FROM foo WHERE id = ?", 1], ["SELECT COUNT(*) FROM foo"]])
+      )
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -252,7 +251,7 @@ describe("RqliteClient query", () => {
       }
     })
 
-    it("returns QueryError if any query fails", async () => {
+    it("rejects with QueryError if any query fails", async () => {
       mockFetch({
         ok: true,
         status: 200,
@@ -265,7 +264,7 @@ describe("RqliteClient query", () => {
       })
       const client = createClient()
 
-      const result = await client.queryBatch([["SELECT 1"], ["SELECT * FROM bar"]])
+      const result = await settle(client.queryBatch([["SELECT 1"], ["SELECT * FROM bar"]]))
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -284,7 +283,7 @@ describe("RqliteClient query", () => {
       })
       const client = createClient()
 
-      await client.query("SELECT 1", undefined, { level: "strong" })
+      await settle(client.query("SELECT 1", undefined, { level: "strong" }))
 
       const url = fetchMock.mock.calls[0]?.[0] as string
       expect(url).toContain("level=strong")
@@ -298,10 +297,12 @@ describe("RqliteClient query", () => {
       })
       const client = createClient()
 
-      await client.query("SELECT 1", undefined, {
-        level: "none",
-        freshness: { freshness: "1s" }
-      })
+      await settle(
+        client.query("SELECT 1", undefined, {
+          level: "none",
+          freshness: { freshness: "1s" }
+        })
+      )
 
       const url = fetchMock.mock.calls[0]?.[0] as string
       expect(url).toContain("freshness=1s")
@@ -315,10 +316,12 @@ describe("RqliteClient query", () => {
       })
       const client = createClient()
 
-      await client.query("SELECT 1", undefined, {
-        level: "none",
-        freshness: { freshness: "5s", freshnessStrict: true }
-      })
+      await settle(
+        client.query("SELECT 1", undefined, {
+          level: "none",
+          freshness: { freshness: "5s", freshnessStrict: true }
+        })
+      )
 
       const url = fetchMock.mock.calls[0]?.[0] as string
       expect(url).toContain("freshness=5s")
@@ -334,7 +337,7 @@ describe("RqliteClient query", () => {
       const client = createClient()
 
       // @ts-expect-error -- a plain JavaScript caller can still pass it
-      const result = await client.query("SELECT 1", undefined, { associative: true })
+      const result = await settle(client.query("SELECT 1", undefined, { associative: true }))
 
       expect(isOk(result) && result.value.values).toEqual([[1]])
       expect(fetchMock.mock.calls[0]?.[0]).not.toContain("associative")
@@ -348,7 +351,7 @@ describe("RqliteClient query", () => {
       })
       const client = createClient({ consistencyLevel: "weak" })
 
-      await client.query("SELECT 1")
+      await settle(client.query("SELECT 1"))
 
       const url = fetchMock.mock.calls[0]?.[0] as string
       expect(url).toContain("level=weak")
@@ -362,7 +365,7 @@ describe("RqliteClient query", () => {
       })
       const client = createClient({ consistencyLevel: "none", freshness: { freshness: "2s" } })
 
-      await client.query("SELECT 1")
+      await settle(client.query("SELECT 1"))
 
       const url = fetchMock.mock.calls[0]?.[0] as string
       expect(url).toContain("freshness=2s")
@@ -376,7 +379,7 @@ describe("RqliteClient query", () => {
       })
       const client = createClient({ consistencyLevel: "weak" })
 
-      await client.query("SELECT 1", undefined, { level: "strong" })
+      await settle(client.query("SELECT 1", undefined, { level: "strong" }))
 
       const url = fetchMock.mock.calls[0]?.[0] as string
       expect(url).toContain("level=strong")
@@ -391,7 +394,7 @@ describe("RqliteClient query", () => {
       })
       const client = createClient()
 
-      await client.query("SELECT 1")
+      await settle(client.query("SELECT 1"))
 
       const url = fetchMock.mock.calls[0]?.[0] as string
       expect(url).not.toContain("level=")
@@ -412,10 +415,12 @@ describe("RqliteClient query", () => {
       })
       const client = createClient()
 
-      await client.queryBatch([["SELECT 1"], ["SELECT 2"]], {
-        level: "none",
-        freshness: { freshness: "1s" }
-      })
+      await settle(
+        client.queryBatch([["SELECT 1"], ["SELECT 2"]], {
+          level: "none",
+          freshness: { freshness: "1s" }
+        })
+      )
 
       const url = fetchMock.mock.calls[0]?.[0] as string
       expect(url).toContain("level=none")

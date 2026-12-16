@@ -32,12 +32,8 @@ async function main(): Promise<void> {
     ["INSERT INTO products(name, price) VALUES(?, ?)", "Gadget", 24.99],
     ["INSERT INTO products(name, price) VALUES(?, ?)", "Doohickey", 4.5]
   ])
-  if (!insert.ok) {
-    console.error("batch insert failed:", insert.error.message)
-    return
-  }
-  console.log(`  Inserted ${String(insert.value.length)} rows`)
-  for (const result of insert.value) {
+  console.log(`  Inserted ${String(insert.length)} rows`)
+  for (const result of insert) {
     console.log(`    id=${String(result.lastInsertId)}, affected=${String(result.rowsAffected)}`)
   }
 
@@ -47,16 +43,12 @@ async function main(): Promise<void> {
     ["SELECT * FROM products WHERE price > ?", 10],
     ["SELECT COUNT(*) AS total FROM products"]
   ])
-  if (!queries.ok) {
-    console.error("batch query failed:", queries.error.message)
-    return
-  }
 
   console.log("  Expensive products:")
-  for (const row of queries.value[0].values) {
+  for (const row of queries[0].values) {
     console.log(`    ${String(row[1])} — $${String(row[2])}`)
   }
-  console.log(`  Total products: ${String(queries.value[1].values[0]?.[0])}`)
+  console.log(`  Total products: ${String(queries[1].values[0]?.[0])}`)
 
   // Mixed request — reads and writes in a single call
   console.log("\n--- Mixed request (read + write) ---")
@@ -64,12 +56,8 @@ async function main(): Promise<void> {
     ["INSERT INTO products(name, price) VALUES(?, ?)", "Thingamajig", 14.99],
     ["SELECT name, price FROM products ORDER BY price DESC"]
   ])
-  if (!mixed.ok) {
-    console.error("mixed request failed:", mixed.error.message)
-    return
-  }
 
-  for (const r of mixed.value) {
+  for (const r of mixed) {
     if (r.type === "execute") {
       console.log(`  Write: ${String(r.rowsAffected)} row(s) affected`)
     }

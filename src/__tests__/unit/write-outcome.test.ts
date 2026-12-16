@@ -4,6 +4,7 @@ import { RqliteClient } from "../../client"
 import { ConnectionError, QueryError, type RqliteClientError } from "../../errors"
 import type { Result } from "../../result"
 import type { CallOptions, RqliteConfig } from "../../types"
+import { settle } from "../settle"
 
 // qualithm/pm#5349: a failed write says whether it may have been applied.
 
@@ -45,12 +46,18 @@ type Call = (
 ) => Promise<Result<unknown, RqliteClientError>>
 
 const WRITES: [name: string, call: Call][] = [
-  ["execute", async (client, options) => client.execute("DELETE FROM t", [], options)],
-  ["executeBatch", async (client, options) => client.executeBatch(["DELETE FROM t"], options)],
-  ["requestBatch", async (client, options) => client.requestBatch(["DELETE FROM t"], options)]
+  ["execute", async (client, options) => settle(client.execute("DELETE FROM t", [], options))],
+  [
+    "executeBatch",
+    async (client, options) => settle(client.executeBatch(["DELETE FROM t"], options))
+  ],
+  [
+    "requestBatch",
+    async (client, options) => settle(client.requestBatch(["DELETE FROM t"], options))
+  ]
 ]
 
-const query: Call = async (client, options) => client.query("SELECT 1", undefined, options)
+const query: Call = async (client, options) => settle(client.query("SELECT 1", undefined, options))
 
 const UNKNOWN: [name: string, fetch: Fetch][] = [
   ["a timeout", hang],
@@ -137,7 +144,7 @@ describe("a queued write's reply without a sequence number", () => {
   it("has an unknown outcome", async () => {
     vi.stubGlobal("fetch", vi.fn(answer('{"results":[]}')))
 
-    const result = await createClient().execute("DELETE FROM t", [], { queue: true })
+    const result = await settle(createClient().execute("DELETE FROM t", [], { queue: true }))
 
     expect(result).toMatchObject({ ok: false, error: { outcomeUnknown: true } })
   })

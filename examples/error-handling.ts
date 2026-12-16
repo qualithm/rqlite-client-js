@@ -1,7 +1,7 @@
 /**
  * Error handling example.
  *
- * Demonstrates Result-based error handling and typed error narrowing.
+ * Demonstrates the typed errors client methods throw, and how to narrow them.
  *
  * Requires a running rqlite node (see examples/README.md).
  *
@@ -17,30 +17,43 @@ import {
   AuthenticationError,
   ConnectionError,
   createRqliteClient,
-  QueryError
+  QueryError,
+  type RqliteClientError,
+  RqliteError
 } from "@qualithm/rqlite-client"
+
+// Name the kind of failure from the error's tag.
+function describe(error: RqliteClientError): string {
+  switch (error.tag) {
+    case "ConnectionError":
+      return "Network issue"
+    case "QueryError":
+      return "SQL issue"
+    case "AuthenticationError":
+      return "Auth issue"
+    default: {
+      // Fails to compile if the client adds an error class this switch doesn't handle.
+      const unhandled: never = error
+      throw new Error(`unhandled error: ${String(unhandled)}`)
+    }
+  }
+}
 
 async function main(): Promise<void> {
   console.log("=== Error Handling ===\n")
 
-  // All operations return Result<T, RqliteClientError> — no exceptions thrown
+  // Every operation returns its value, or throws a typed RqliteClientError.
   const client = createRqliteClient({ host: "localhost:4001" })
 
-  // Basic Result checking
-  console.log("--- Result checking ---")
+  console.log("--- Success ---")
   const result = await client.query("SELECT 1")
-  if (result.ok) {
-    console.log("  Query succeeded:", result.value.values)
-  } else {
-    console.log("  Query failed:", result.error.message)
-  }
+  console.log("  Query succeeded:", result.values)
 
   // Narrow error types with static isError() methods.
   console.log("\n--- Error type narrowing ---")
-  const bad = await client.execute("INVALID SQL STATEMENT")
-  if (!bad.ok) {
-    const { error } = bad
-
+  try {
+    await client.execute("INVALID SQL STATEMENT")
+  } catch (error) {
     if (ConnectionError.isError(error)) {
       console.log(`  Connection error: ${error.message}`)
       console.log(`  URL: ${error.url ?? "unknown"}`)
@@ -48,38 +61,33 @@ async function main(): Promise<void> {
       console.log(`  SQL error in statement ${String(error.statementIndex)}: ${error.message}`)
     } else if (AuthenticationError.isError(error)) {
       console.log(`  Auth error: ${error.message}`)
+    } else {
+      throw error
     }
   }
 
-  // Handle connection failures gracefully.
+  // A failed write says whether it may have been applied, and so whether it's safe to send again.
   console.log("\n--- Connection failure ---")
   const offline = createRqliteClient({ host: "localhost:9999", timeoutMs: 2000, maxRetries: 0 })
-  const fail = await offline.query("SELECT 1")
-  if (!fail.ok) {
-    console.log(`  Expected failure: ${fail.error.message}`)
-    console.log(`  Error class: ${fail.error.constructor.name}`)
+  try {
+    await offline.execute("DELETE FROM sessions")
+  } catch (error) {
+    if (!ConnectionError.isError(error)) {
+      throw error
+    }
+    console.log(`  Expected failure: ${error.message}`)
+    console.log(`  May have been applied: ${String(error.outcomeUnknown)}`)
   }
 
   // Match errors using discriminant tags.
   console.log("\n--- Tag-based matching ---")
-  const tagResult = await client.execute("DROP TABLE nonexistent_table")
-  if (!tagResult.ok) {
-    switch (tagResult.error.tag) {
-      case "ConnectionError":
-        console.log("  Network issue")
-        break
-      case "QueryError":
-        console.log("  SQL issue")
-        break
-      case "AuthenticationError":
-        console.log("  Auth issue")
-        break
-      default: {
-        // Fails to compile if the client adds an error class this switch doesn't handle.
-        const unhandled: never = tagResult.error
-        throw new Error(`unhandled error: ${String(unhandled)}`)
-      }
+  try {
+    await client.execute("DROP TABLE nonexistent_table")
+  } catch (error) {
+    if (!RqliteError.isError(error)) {
+      throw error
     }
+    console.log(`  ${describe(error as RqliteClientError)}`)
   }
 
   console.log("\nDone.")

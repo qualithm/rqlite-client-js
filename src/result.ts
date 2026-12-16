@@ -1,58 +1,31 @@
 import { DuplicateColumnError } from "./errors.js"
 
-/**
- * Discriminated union for operations that can fail.
- *
- * Use {@link ok} and {@link err} helpers to construct values.
- *
- * @example
- * ```ts
- * const success: Result<number, Error> = ok(42)
- * const failure: Result<number, Error> = err(new Error("failed"))
- *
- * if (success.ok) {
- *   console.log(success.value) // 42
- * } else {
- *   console.log(success.error)
- * }
- * ```
- */
-export type Result<T, E> = Ok<T> | Err<E>
+/** An internal step that can fail. The public API throws the error instead: see {@link unwrap}. */
+export type Result<T, E> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly error: E }
 
-/** Successful result containing a value. */
-export type Ok<T> = {
-  /** Discriminant — always `true` for a successful result. */
-  readonly ok: true
-  /** The success value. */
-  readonly value: T
-}
-
-/** Failed result containing an error. */
-export type Err<E> = {
-  /** Discriminant — always `false` for a failed result. */
-  readonly ok: false
-  /** The error value. */
-  readonly error: E
-}
-
-/** Create a successful result. */
-export function ok<T>(value: T): Ok<T> {
+/** A successful result. */
+export function ok<T>(value: T): { readonly ok: true; readonly value: T } {
   return { ok: true, value }
 }
 
-/** Create a failed result. */
-export function err<E>(error: E): Err<E> {
+/** A failed result. */
+export function err<E>(error: E): { readonly ok: false; readonly error: E } {
   return { ok: false, error }
 }
 
-/** Check whether a result is successful. */
-export function isOk<T, E>(result: Result<T, E>): result is Ok<T> {
-  return result.ok
-}
-
-/** Check whether a result is a failure. */
-export function isErr<T, E>(result: Result<T, E>): result is Err<E> {
-  return !result.ok
+/**
+ * Cross from an internal result to the public API.
+ * @param result the result
+ * @returns its value
+ * @throws its error
+ */
+export function unwrap<T>(result: Result<T, Error>): T {
+  if (!result.ok) {
+    throw result.error
+  }
+  return result.value
 }
 
 /**
@@ -121,10 +94,8 @@ function rowKeys(columns: string[], onDuplicate: DuplicateColumns): string[] {
  * @example
  * ```ts
  * const result = await client.query("SELECT id, name FROM users")
- * if (result.ok) {
- *   const rows = toRows(result.value)
- *   // [{ id: 1, name: "Alice" }, { id: 2, name: "Bob" }]
- * }
+ * const rows = toRows(result)
+ * // [{ id: 1, name: "Alice" }, { id: 2, name: "Bob" }]
  * ```
  */
 export function toRows<T extends Record<string, unknown> = Record<string, unknown>>(

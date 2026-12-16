@@ -9,6 +9,7 @@ import type {
   RequestBatchOptions,
   RqliteConfig
 } from "../../types"
+import { settle } from "../settle"
 
 // qualithm/pm#4904: durations carry their unit, and every reading call builds its read parameters
 // the same way. qualithm/pm#4918: freshness goes only with level none.
@@ -58,8 +59,8 @@ describe("read parameters", () => {
     const urls = capture()
     const client = new RqliteClient({ host: "localhost:4001", clusterDiscovery: false })
 
-    await client.query("SELECT x FROM t", undefined, read)
-    await client.requestBatch([["SELECT x FROM t"]], read)
+    await settle(client.query("SELECT x FROM t", undefined, read))
+    await settle(client.requestBatch([["SELECT x FROM t"]], read))
     for await (const page of client.queryPaginated("SELECT x FROM t ORDER BY x", [], {
       pageSize: 10,
       ...read
@@ -89,8 +90,8 @@ describe("read parameters", () => {
         freshness: { freshness: "5s", freshnessStrict: true }
       })
 
-      await client.query("SELECT 1", undefined, { level })
-      await client.requestBatch([["SELECT 1"]], { level })
+      await settle(client.query("SELECT 1", undefined, { level }))
+      await settle(client.requestBatch([["SELECT 1"]], { level }))
 
       expect(urls.map(readParams)).toEqual([want, want])
     }
@@ -105,9 +106,9 @@ describe("read parameters", () => {
       freshness: { freshness: "5s", freshnessStrict: true }
     })
 
-    await client.query("SELECT 1", undefined, { freshness: null })
-    await client.requestBatch([["SELECT 1"]], { freshness: null })
-    await client.query("SELECT 1")
+    await settle(client.query("SELECT 1", undefined, { freshness: null }))
+    await settle(client.requestBatch([["SELECT 1"]], { freshness: null }))
+    await settle(client.query("SELECT 1"))
 
     expect(urls.map(readParams)).toEqual([
       "level=none&freshness=-&freshness_strict=-",
@@ -124,8 +125,8 @@ describe("read parameters", () => {
       consistencyLevel: "strong"
     })
 
-    await client.query("SELECT 1")
-    await client.requestBatch([["SELECT 1"]])
+    await settle(client.query("SELECT 1"))
+    await settle(client.requestBatch([["SELECT 1"]]))
 
     expect(urls.map((url) => new URL(url).searchParams.get("level"))).toEqual(["strong", "strong"])
   })

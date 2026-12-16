@@ -2,9 +2,10 @@ import { describe, expect, expectTypeOf, it } from "vitest"
 
 import { RqliteClient } from "../../client"
 import { ConnectionError } from "../../errors"
-import { err, ok } from "../../result"
+import { ok } from "../../result"
 import { createMockClient, testFixtures } from "../../testing"
 import type { RqliteClientLike } from "../../types"
+import { settle } from "../settle"
 
 // qualithm/pm#5323: the mock stands in for RqliteClient, records options and can script results.
 
@@ -18,7 +19,7 @@ describe("RqliteClientLike", () => {
 
   it("accepts the real client and the mock where an RqliteClientLike is expected", async () => {
     async function countUsers(client: RqliteClientLike): Promise<number> {
-      const result = await client.query("SELECT COUNT(*) FROM users")
+      const result = await settle(client.query("SELECT COUNT(*) FROM users"))
       return result.ok ? result.value.values.length : -1
     }
 
@@ -35,16 +36,18 @@ describe("mock client", () => {
     const { client } = mock
     const { signal } = new AbortController()
 
-    await client.query("SELECT 1", [1], { level: "strong", signal })
-    await client.execute("INSERT INTO t VALUES(1)", undefined, { transaction: true, queue: true })
-    await client.executeBatch(["INSERT INTO t VALUES(1)"], { transaction: true })
-    await client.queryBatch([["SELECT ?", 1]], { freshness: { freshness: "1s" } })
-    await client.requestBatch(["SELECT 1"], { level: "weak" })
-    await client.serverVersion()
-    await client.ready({ noleader: true })
-    await client.nodes({ nonvoters: true })
-    await client.get("/status", { pretty: "" })
-    await client.post("/db/load", "dump")
+    await settle(client.query("SELECT 1", [1], { level: "strong", signal }))
+    await settle(
+      client.execute("INSERT INTO t VALUES(1)", undefined, { transaction: true, queue: true })
+    )
+    await settle(client.executeBatch(["INSERT INTO t VALUES(1)"], { transaction: true }))
+    await settle(client.queryBatch([["SELECT ?", 1]], { freshness: { freshness: "1s" } }))
+    await settle(client.requestBatch(["SELECT 1"], { level: "weak" }))
+    await settle(client.serverVersion())
+    await settle(client.ready({ noleader: true }))
+    await settle(client.nodes({ nonvoters: true }))
+    await settle(client.get("/status", { pretty: "" }))
+    await settle(client.post("/db/load", "dump"))
     client.destroy()
 
     expect(mock.calls).toEqual([
@@ -79,9 +82,9 @@ describe("mock client", () => {
   it("returns one default result per statement in the batch methods", async () => {
     const { client } = createMockClient()
 
-    const executes = await client.executeBatch(["A", "B"])
-    const queries = await client.queryBatch(["SELECT 1", "SELECT 2", "SELECT 3"])
-    const requests = await client.requestBatch(["A"])
+    const executes = await settle(client.executeBatch(["A", "B"]))
+    const queries = await settle(client.queryBatch(["SELECT 1", "SELECT 2", "SELECT 3"]))
+    const requests = await settle(client.requestBatch(["A"]))
 
     expect(executes.ok && executes.value).toHaveLength(2)
     expect(queries.ok && queries.value).toHaveLength(3)
@@ -92,13 +95,17 @@ describe("mock client", () => {
 
   it("scripts a sequence: fail twice, then succeed", async () => {
     const mock = createMockClient()
-    const failure = err(new ConnectionError("network error"))
-    mock.on("query", (_call, n) => (n <= 2 ? failure : ok(testFixtures.emptyQueryResult)))
+    mock.on("query", (_call, n) => {
+      if (n <= 2) {
+        throw new ConnectionError("network error")
+      }
+      return testFixtures.emptyQueryResult
+    })
 
     const results = [
-      await mock.client.query("SELECT 1"),
-      await mock.client.query("SELECT 1"),
-      await mock.client.query("SELECT 1")
+      await settle(mock.client.query("SELECT 1")),
+      await settle(mock.client.query("SELECT 1")),
+      await settle(mock.client.query("SELECT 1"))
     ]
 
     expect(results.map((result) => result.ok)).toEqual([false, false, true])
@@ -110,13 +117,13 @@ describe("mock client", () => {
     const seen: number[] = []
     mock.on("status", (_call, n) => {
       seen.push(n)
-      return ok({ n })
+      return { n }
     })
 
-    await mock.client.status()
-    await mock.client.status()
+    await settle(mock.client.status())
+    await settle(mock.client.status())
     mock.clear()
-    await mock.client.status()
+    await settle(mock.client.status())
 
     expect(seen).toEqual([1, 2, 1])
     expect(mock.calls).toHaveLength(1)
@@ -124,13 +131,13 @@ describe("mock client", () => {
 
   it("keeps setError ahead of a responder", async () => {
     const mock = createMockClient()
-    const failure = err(new ConnectionError("down"))
-    mock.on("nodes", () => ok([]))
+    const failure = new ConnectionError("down")
+    mock.on("nodes", () => [])
     mock.setError(failure)
 
-    expect(await mock.client.nodes()).toBe(failure)
+    await expect(mock.client.nodes()).rejects.toBe(failure)
     mock.clearError()
-    expect(await mock.client.nodes()).toEqual(ok([]))
+    expect(await settle(mock.client.nodes())).toEqual(ok([]))
   })
 
   it("pages queryPaginated over the scripted result, and throws its error", async () => {
@@ -146,17 +153,23 @@ describe("mock client", () => {
       [1, false, 1]
     ])
 
-    mock.on("queryPaginated", () => err(new ConnectionError("down")))
+    mock.on("queryPaginated", () => {
+      throw new ConnectionError("down")
+    })
     const failing = mock.client.queryPaginated("SELECT 1", [], { pageSize: 10 })
     await expect(failing.next()).rejects.toBeInstanceOf(ConnectionError)
   })
 
   it("lets a setter replace an earlier responder", async () => {
     const mock = createMockClient()
-    mock.on("execute", () => err(new ConnectionError("down")))
+    mock.on("execute", () => {
+      throw new ConnectionError("down")
+    })
     mock.setExecuteResult({ lastInsertId: 5, rowsAffected: 1 })
 
-    expect(await mock.client.execute("INSERT")).toEqual(ok({ lastInsertId: 5, rowsAffected: 1 }))
+    expect(await settle(mock.client.execute("INSERT"))).toEqual(
+      ok({ lastInsertId: 5, rowsAffected: 1 })
+    )
   })
 
   it("feeds the batch and paginated reads from what execute and query are set to return", async () => {
@@ -168,8 +181,8 @@ describe("mock client", () => {
     for await (const page of mock.client.queryPaginated("SELECT x", [], { pageSize: 2 })) {
       pages.push(page.rows.values)
     }
-    const queries = await mock.client.queryBatch(["SELECT x", "SELECT x"])
-    const executes = await mock.client.executeBatch(["A", "B"])
+    const queries = await settle(mock.client.queryBatch(["SELECT x", "SELECT x"]))
+    const executes = await settle(mock.client.executeBatch(["A", "B"]))
 
     expect(pages).toEqual([[[1], [2]], [[3]]])
     expect(queries.ok && queries.value.map((q) => q.values)).toEqual([
@@ -185,8 +198,8 @@ describe("mock client", () => {
     const params: number[] = [1]
     const options = { level: "strong" as const }
 
-    await mock.client.get("/status", undefined, signal)
-    await mock.client.query("SELECT ?", params, options)
+    await settle(mock.client.get("/status", undefined, signal))
+    await settle(mock.client.query("SELECT ?", params, options))
     params.push(2)
     ;(options as { level: string }).level = "weak"
 
@@ -202,8 +215,8 @@ describe("mock client", () => {
   it("leaves arguments that weren't passed out of the record", async () => {
     const mock = createMockClient()
 
-    await mock.client.ready()
-    await mock.client.execute("INSERT")
+    await settle(mock.client.ready())
+    await settle(mock.client.execute("INSERT"))
 
     expect(mock.calls).toStrictEqual([{ method: "ready" }, { method: "execute", sql: "INSERT" }])
   })

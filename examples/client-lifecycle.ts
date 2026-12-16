@@ -14,7 +14,7 @@
 
 /* eslint-disable no-console */
 
-import { createRqliteClient } from "@qualithm/rqlite-client"
+import { ConnectionError, createRqliteClient } from "@qualithm/rqlite-client"
 
 async function main(): Promise<void> {
   console.log("=== Client Lifecycle ===\n")
@@ -24,11 +24,7 @@ async function main(): Promise<void> {
   // --- Server version ---
   console.log("--- Server version ---")
   const version = await client.serverVersion()
-  if (version.ok) {
-    console.log(`  rqlite version: ${version.value ?? "unknown"}`)
-  } else {
-    console.log(`  Failed to get version: ${version.error.message}`)
-  }
+  console.log(`  rqlite version: ${version ?? "unknown"}`)
 
   // --- AbortSignal: cancel a request ---
   console.log("\n--- Abort signal ---")
@@ -39,19 +35,20 @@ async function main(): Promise<void> {
     controller.abort()
   }, 50)
 
-  const aborted = await client.query("SELECT 1", undefined, { signal: controller.signal })
-  if (aborted.ok) {
+  try {
+    await client.query("SELECT 1", undefined, { signal: controller.signal })
     console.log("  Query completed before abort")
-  } else {
-    console.log(`  Request canceled: ${aborted.error.message}`)
+  } catch (error) {
+    if (!ConnectionError.isError(error) || error.reason !== "aborted") {
+      throw error
+    }
+    console.log(`  Request canceled: ${error.message}`)
   }
 
   // --- Timeout: per-request timeout override ---
   console.log("\n--- Per-request timeout ---")
   const quick = await client.query("SELECT 1", undefined, { timeoutMs: 5000 })
-  if (quick.ok) {
-    console.log(`  Query completed within timeout (time: ${String(quick.value.time)}s)`)
-  }
+  console.log(`  Query completed within timeout (time: ${String(quick.time)}s)`)
 
   // --- destroy(): clean up the client ---
   console.log("\n--- Client destroy ---")
@@ -60,9 +57,13 @@ async function main(): Promise<void> {
   console.log(`  Destroyed after: ${String(client.destroyed)}`)
 
   // All subsequent requests fail immediately
-  const afterDestroy = await client.query("SELECT 1")
-  if (!afterDestroy.ok) {
-    console.log(`  Post-destroy request failed: ${afterDestroy.error.message}`)
+  try {
+    await client.query("SELECT 1")
+  } catch (error) {
+    if (!ConnectionError.isError(error)) {
+      throw error
+    }
+    console.log(`  Post-destroy request failed: ${error.message}`)
   }
 
   console.log("\nDone.")

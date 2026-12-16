@@ -38,11 +38,9 @@ async function main(): Promise<void> {
   // --- toRows: convert array results to row objects ---
   console.log("--- toRows ---")
   const result = await client.query("SELECT id, name, category FROM items LIMIT 5")
-  if (result.ok) {
-    const rows = toRows(result.value)
-    for (const row of rows) {
-      console.log(`  ${String(row.id)}: ${String(row.name)} (${String(row.category)})`)
-    }
+  const rows = toRows(result)
+  for (const row of rows) {
+    console.log(`  ${String(row.id)}: ${String(row.name)} (${String(row.category)})`)
   }
 
   // --- Keyset mode: each page starts after the last key, so a large table costs no rescans ---

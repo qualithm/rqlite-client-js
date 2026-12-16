@@ -38,43 +38,29 @@ async function main(): Promise<void> {
   // --- None: reads from local node, fastest but potentially stale ---
   console.log("--- None consistency (local read) ---")
   const none = await client.query("SELECT * FROM readings", undefined, { level: "none" })
-  if (none.ok) {
-    console.log(`  Rows: ${String(none.value.values.length)}, time: ${String(none.value.time)}s`)
-  }
+  console.log(`  Rows: ${String(none.values.length)}, time: ${String(none.time)}s`)
 
   // --- Weak: reads from leader (default for most deployments) ---
   console.log("\n--- Weak consistency (leader read) ---")
   const weak = await client.query("SELECT * FROM readings", undefined, { level: "weak" })
-  if (weak.ok) {
-    console.log(`  Rows: ${String(weak.value.values.length)}, time: ${String(weak.value.time)}s`)
-  }
+  console.log(`  Rows: ${String(weak.values.length)}, time: ${String(weak.time)}s`)
 
   // --- Linearizable: the leader confirms it still leads first. Use it to read your own writes ---
   console.log("\n--- Linearizable consistency (read your own writes) ---")
   const linearizable = await client.query("SELECT * FROM readings", undefined, {
     level: "linearizable"
   })
-  if (linearizable.ok) {
-    console.log(
-      `  Rows: ${String(linearizable.value.values.length)}, time: ${String(linearizable.value.time)}s`
-    )
-  }
+  console.log(`  Rows: ${String(linearizable.values.length)}, time: ${String(linearizable.time)}s`)
 
   // --- Strong: the same guarantee, but every read is written to the Raft log ---
   console.log("\n--- Strong consistency (read through the Raft log) ---")
   const strong = await client.query("SELECT * FROM readings", undefined, { level: "strong" })
-  if (strong.ok) {
-    console.log(
-      `  Rows: ${String(strong.value.values.length)}, time: ${String(strong.value.time)}s`
-    )
-  }
+  console.log(`  Rows: ${String(strong.values.length)}, time: ${String(strong.time)}s`)
 
   // --- Auto: none on a read-only node, weak on any other ---
   console.log("\n--- Auto consistency (the node chooses) ---")
   const auto = await client.query("SELECT * FROM readings", undefined, { level: "auto" })
-  if (auto.ok) {
-    console.log(`  Rows: ${String(auto.value.values.length)}, time: ${String(auto.value.time)}s`)
-  }
+  console.log(`  Rows: ${String(auto.values.length)}, time: ${String(auto.time)}s`)
 
   // --- Freshness: bounded staleness for none and auto reads ---
   // The leader ignores freshness, so read from a follower or read-only node. clusterDiscovery is
@@ -84,25 +70,24 @@ async function main(): Promise<void> {
     host: process.env.RQLITE_FOLLOWER ?? "localhost:4003",
     clusterDiscovery: false
   })
-  const fresh = await follower.query("SELECT * FROM readings", undefined, {
-    level: "none",
-    freshness: { freshness: "5s", freshnessStrict: true }
-  })
-  if (fresh.ok) {
-    console.log(`  Fresh read rows: ${String(fresh.value.values.length)}`)
-  } else if (QueryError.isError(fresh.error) && fresh.error.message === "stale read") {
+  try {
+    const fresh = await follower.query("SELECT * FROM readings", undefined, {
+      level: "none",
+      freshness: { freshness: "5s", freshnessStrict: true }
+    })
+    console.log(`  Fresh read rows: ${String(fresh.values.length)}`)
+  } catch (error) {
+    if (!QueryError.isError(error) || error.message !== "stale read") {
+      throw error
+    }
     console.log("  Follower is staler than 5s; retry, or read at weak from the leader")
-  } else {
-    console.log(`  Read failed: ${fresh.error.message}`)
   }
   follower.destroy()
 
   // --- Default consistency from client config ---
   console.log("\n--- Default consistency (from client config: weak) ---")
   const defaultRead = await client.query("SELECT * FROM readings")
-  if (defaultRead.ok) {
-    console.log(`  Rows: ${String(defaultRead.value.values.length)}`)
-  }
+  console.log(`  Rows: ${String(defaultRead.values.length)}`)
 
   console.log("\nDone.")
 }
