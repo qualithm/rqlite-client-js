@@ -3,20 +3,19 @@
  */
 
 import { QueryError } from "./errors.js"
-import { err, ok, type Result } from "./result.js"
 import type { SqlStatement, Statement } from "./types.js"
 
 /**
  * Convert a call's statements to the shape rqlite reads, checking every parameter.
  * @param statements the statements, in order
  * @param allowHexBlobStrings whether a string rqlite would store as a BLOB may be sent
- * @returns the statements as sent, or a `QueryError` naming the first parameter that would be
- *   stored as something else
+ * @returns the statements as sent
+ * @throws {QueryError} naming the first parameter that would be stored as something else
  */
 export function encodeStatements(
   statements: readonly Statement[],
   allowHexBlobStrings: boolean
-): Result<unknown[], QueryError> {
+): unknown[] {
   const encoded: unknown[] = []
   for (const [statementIndex, statement] of statements.entries()) {
     const wire = toWire(statement)
@@ -28,13 +27,11 @@ export function encodeStatements(
     const [sql, ...params] = wire as unknown[]
     const problem = paramsProblem(params, allowHexBlobStrings)
     if (problem !== undefined) {
-      return err(
-        new QueryError(`statement ${String(statementIndex)}: ${problem}`, { statementIndex })
-      )
+      throw new QueryError(`statement ${String(statementIndex)}: ${problem}`, { statementIndex })
     }
     encoded.push([sql, ...params.map(encodeParam)])
   }
-  return ok(encoded)
+  return encoded
 }
 
 /** A {@link SqlStatement} object as `[sql, ...params]`, and anything else as it is. */

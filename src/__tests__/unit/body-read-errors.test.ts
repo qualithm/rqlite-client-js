@@ -4,6 +4,7 @@ import { RqliteClient } from "../../client"
 import { ConnectionError, type RqliteClientError } from "../../errors"
 import type { Result } from "../../result"
 import type { RqliteConfig } from "../../types"
+import { settle } from "../settle"
 
 // qualithm/pm#5351: a transport that fails while the body is read is a connection failure, not bad
 // JSON: a read moves to the next peer, and a write isn't resent.
@@ -72,7 +73,7 @@ describe("failures while reading the body", () => {
       .mockResolvedValueOnce(new Response(ROWS))
     vi.stubGlobal("fetch", fetchMock)
 
-    const result = await createClient().query("SELECT 1")
+    const result = await settle(createClient().query("SELECT 1"))
 
     expect(result).toMatchObject({ ok: true, value: { values: [[1]] } })
     expect(String(fetchMock.mock.calls[1]?.[0])).toContain("localhost:4003")
@@ -83,7 +84,7 @@ describe("failures while reading the body", () => {
     const fetchMock = vi.fn().mockResolvedValue(brokenBody(reset))
     vi.stubGlobal("fetch", fetchMock)
 
-    const error = connectionError(await createClient().execute("DELETE FROM t"))
+    const error = connectionError(await settle(createClient().execute("DELETE FROM t")))
 
     expect(error.message).toBe("network error")
     expect(error.cause).toBe(reset)
@@ -97,7 +98,7 @@ describe("failures while reading the body", () => {
     )
 
     const error = connectionError(
-      await createClient({ timeoutMs: 20, maxRetries: 0 }).query("SELECT 1")
+      await settle(createClient({ timeoutMs: 20, maxRetries: 0 }).query("SELECT 1"))
     )
 
     expect(error.message).toBe("request timed out")
@@ -112,7 +113,7 @@ describe("failures while reading the body", () => {
     vi.stubGlobal("fetch", fetchMock)
     const client = createClient()
 
-    const pending = client.query("SELECT 1")
+    const pending = settle(client.query("SELECT 1"))
     await vi.waitFor(() => {
       expect(fetchMock).toHaveBeenCalledTimes(1)
     })
@@ -128,7 +129,7 @@ describe("failures while reading the body", () => {
       const fetchMock = vi.fn().mockResolvedValue(new Response("<html>"))
       vi.stubGlobal("fetch", fetchMock)
 
-      const error = connectionError(await createClient({ bigints }).query("SELECT 1"))
+      const error = connectionError(await settle(createClient({ bigints }).query("SELECT 1")))
 
       expect(error.message).toBe("failed to parse response as JSON")
       expect(error.cause).toBeInstanceOf(SyntaxError)

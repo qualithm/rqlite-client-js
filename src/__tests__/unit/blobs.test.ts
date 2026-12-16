@@ -4,6 +4,7 @@ import { RqliteClient } from "../../client"
 import type { RqliteClientError } from "../../errors"
 import type { Result } from "../../result"
 import type { FetchFunction, Statement } from "../../types"
+import { settle } from "../settle"
 
 // qualithm/pm#5334: bytes bind as a BLOB and read back as bytes.
 
@@ -32,18 +33,18 @@ type Batch = (statements: Statement[]) => Promise<Result<unknown, RqliteClientEr
 
 describe("binding bytes", () => {
   it("sends an execute() or query() parameter as a number array", async () => {
-    await client.execute("INSERT INTO b VALUES(?)", [BYTES])
+    await settle(client.execute("INSERT INTO b VALUES(?)", [BYTES]))
     expect(sentBody()).toEqual([["INSERT INTO b VALUES(?)", [1, 2, 255]]])
 
     fetchMock.mockClear()
-    await client.query("SELECT ?", [Buffer.from(BYTES)])
+    await settle(client.query("SELECT ?", [Buffer.from(BYTES)]))
     expect(sentBody()).toEqual([["SELECT ?", [1, 2, 255]]])
   })
 
   it.each<[string, Batch]>([
-    ["executeBatch", async (statements) => client.executeBatch(statements)],
-    ["queryBatch", async (statements) => client.queryBatch(statements)],
-    ["requestBatch", async (statements) => client.requestBatch(statements)]
+    ["executeBatch", async (statements) => settle(client.executeBatch(statements))],
+    ["queryBatch", async (statements) => settle(client.queryBatch(statements))],
+    ["requestBatch", async (statements) => settle(client.requestBatch(statements))]
   ])("sends %s parameters as number arrays, named and in objects too", async (_name, call) => {
     await call([
       ["SELECT ?, ?", 1, BYTES],
@@ -63,7 +64,7 @@ describe("reading BLOBs", () => {
   const ROWS = [[BYTES, "AQL/", null, new Uint8Array()]]
 
   it("asks for byte arrays and returns them as Uint8Array, leaving text alone", async () => {
-    expect(await client.query("SELECT b FROM t")).toMatchObject({
+    expect(await settle(client.query("SELECT b FROM t"))).toMatchObject({
       ok: true,
       value: { values: ROWS }
     })
@@ -71,11 +72,11 @@ describe("reading BLOBs", () => {
   })
 
   it("decodes RETURNING rows and requestBatch rows", async () => {
-    expect(await client.execute("INSERT INTO t VALUES(1) RETURNING b")).toMatchObject({
+    expect(await settle(client.execute("INSERT INTO t VALUES(1) RETURNING b"))).toMatchObject({
       ok: true,
       value: { rows: { values: ROWS } }
     })
-    expect(await client.requestBatch(["SELECT b FROM t"])).toMatchObject({
+    expect(await settle(client.requestBatch(["SELECT b FROM t"]))).toMatchObject({
       ok: true,
       value: [{ values: ROWS }]
     })

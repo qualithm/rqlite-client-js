@@ -29,12 +29,8 @@ async function main(): Promise<void> {
   })
 
   const result = await client.query("SELECT 1 AS value")
-  if (result.ok) {
-    console.log("  Authenticated successfully")
-    console.log("  Result:", result.value.values)
-  } else {
-    console.log("  Query failed:", result.error.message)
-  }
+  console.log("  Authenticated successfully")
+  console.log("  Result:", result.values)
 
   // Handle authentication errors
   console.log("\n--- Wrong credentials ---")
@@ -46,9 +42,13 @@ async function main(): Promise<void> {
     }
   })
 
-  const fail = await bad.query("SELECT 1")
-  if (!fail.ok && AuthenticationError.isError(fail.error)) {
-    console.log(`  Expected auth failure: ${fail.error.message}`)
+  try {
+    await bad.query("SELECT 1")
+  } catch (error) {
+    if (!AuthenticationError.isError(error)) {
+      throw error
+    }
+    console.log(`  Expected auth failure: ${error.message}`)
   }
 
   // TLS connection
@@ -62,12 +62,8 @@ async function main(): Promise<void> {
     }
   })
 
-  const tlsResult = await tlsClient.ready()
-  if (tlsResult.ok) {
-    console.log(`  Node ready: ${String(tlsResult.value.ready)}`)
-  } else {
-    console.log(`  Connection failed: ${tlsResult.error.message}`)
-  }
+  const { ready } = await tlsClient.ready()
+  console.log(`  Node ready: ${String(ready)}`)
 
   console.log("\nDone.")
 }

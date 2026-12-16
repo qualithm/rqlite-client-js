@@ -10,7 +10,7 @@
  * const mock = createMockClient()
  * mock.setQueryResult({ columns: ["id", "name"], types: ["integer", "text"], values: [[1, "Alice"]], time: 0.001 })
  * const result = await mock.client.query("SELECT * FROM users")
- * expect(result.ok).toBe(true)
+ * expect(result.values).toEqual([[1, "Alice"]])
  *
  * // Use test fixtures
  * expect(testFixtures.executeResult.lastInsertId).toBe(1)
@@ -20,7 +20,6 @@
  */
 
 import type { RqliteClientError } from "../errors.js"
-import { ok, type Result } from "../result.js"
 import type {
   ClusterNode,
   ExecuteBatchMethod,
@@ -43,19 +42,19 @@ import type {
 
 /** What each mock method resolves to. `queryPaginated` pages the one result it gets. */
 export type MockResults = {
-  get: Result<unknown, RqliteClientError>
-  post: Result<unknown, RqliteClientError>
-  execute: Result<ExecuteResult | QueuedResult, RqliteClientError>
-  executeBatch: Result<ExecuteResult[] | QueuedResult, RqliteClientError>
-  query: Result<QueryResult, RqliteClientError>
-  queryBatch: Result<QueryResult[], RqliteClientError>
-  queryPaginated: Result<QueryResult, RqliteClientError>
-  requestBatch: Result<RequestResult[], RqliteClientError>
-  status: Result<Record<string, unknown>, RqliteClientError>
-  serverVersion: Result<string | undefined, RqliteClientError>
-  ready: Result<ReadyResult, RqliteClientError>
-  isLeader: Result<boolean, RqliteClientError>
-  nodes: Result<ClusterNode[], RqliteClientError>
+  get: unknown
+  post: unknown
+  execute: ExecuteResult | QueuedResult
+  executeBatch: ExecuteResult[] | QueuedResult
+  query: QueryResult
+  queryBatch: QueryResult[]
+  queryPaginated: QueryResult
+  requestBatch: RequestResult[]
+  status: Record<string, unknown>
+  serverVersion: string | undefined
+  ready: ReadyResult
+  isLeader: boolean
+  nodes: ClusterNode[]
 }
 
 /** A mock method that can be recorded and scripted. */
@@ -87,7 +86,7 @@ export type MockClientCall = {
 
 /**
  * Produces a method's result from the call and its 1-based number among that method's calls, so a
- * test can script a sequence such as "fail twice, then succeed".
+ * test can script a sequence such as "fail twice, then succeed". Throw to make the call fail.
  */
 export type MockResponder<M extends MockMethod> = (
   call: MockClientCall,
@@ -119,8 +118,8 @@ export type MockRqliteClient = {
   setReadyResult: (result: ReadyResult) => void
   /** Set the result returned by `nodes()`. */
   setNodesResult: (result: ClusterNode[]) => void
-  /** Set an error result to be returned by all methods, ahead of any responder. */
-  setError: (error: Result<never, RqliteClientError>) => void
+  /** Set an error for every method to throw, ahead of any responder. */
+  setError: (error: RqliteClientError) => void
   /** Clear any error override so methods return their configured results. */
   clearError: () => void
 }
@@ -131,9 +130,12 @@ export type MockRqliteClient = {
  * @example
  * ```ts
  * const mock = createMockClient()
- * mock.on("query", (_call, n) =>
- *   n <= 2 ? err(new ConnectionError("network error")) : ok(testFixtures.queryResult)
- * )
+ * mock.on("query", (_call, n) => {
+ *   if (n <= 2) {
+ *     throw new ConnectionError("network error")
+ *   }
+ *   return testFixtures.queryResult
+ * })
  * await mock.client.query("SELECT 1", undefined, { level: "strong" })
  * expect(mock.calls[0]?.options).toEqual({ level: "strong" })
  * ```
@@ -143,34 +145,30 @@ export function createMockClient(): MockRqliteClient {
   const counts = new Map<MockMethod, number>()
   const responders = new Map<MockMethod, MockResponder<MockMethod>>()
   let destroyed = false
-  let errorOverride: Result<never, RqliteClientError> | undefined
+  let errorOverride: RqliteClientError | undefined
 
   const results: { [M in MockMethod]: MockResponder<M> } = {
-    get: () => ok({}),
-    post: () => ok({}),
+    get: () => ({}),
+    post: () => ({}),
     execute: applied(testFixtures.executeResult),
     // As in the real client, the batch and paginated reads fall back to what `execute` and `query`
     // are set or scripted to return.
     executeBatch: async (call, n) => {
       const result = await single("execute", call, n)
-      return result.ok && "queued" in result.value
-        ? ok(result.value)
-        : perStatement(call, result as Result<ExecuteResult, RqliteClientError>)
+      return "queued" in result ? result : perStatement(call, result)
     },
-    query: () => ok(testFixtures.queryResult),
+    query: () => testFixtures.queryResult,
     queryBatch: async (call, n) => perStatement(call, await single("query", call, n)),
     queryPaginated: async (call, n) => single("query", call, n),
     requestBatch: (call) =>
-      ok(
-        (call.statements ?? []).map(
-          (): RequestResult => ({ type: "execute", ...testFixtures.executeResult })
-        )
+      (call.statements ?? []).map(
+        (): RequestResult => ({ type: "execute", ...testFixtures.executeResult })
       ),
-    status: () => ok({ store: {} }),
-    serverVersion: () => ok(undefined),
-    ready: () => ok({ ready: true, url: "http://localhost:4001" }),
-    isLeader: () => ok(true),
-    nodes: () => ok([testFixtures.clusterNode])
+    status: () => ({ store: {} }),
+    serverVersion: () => undefined,
+    ready: () => ({ ready: true, url: "http://localhost:4001" }),
+    isLeader: () => true,
+    nodes: () => [testFixtures.clusterNode]
   }
 
   /** The result `execute` or `query` would give, from its responder or its set result. */
@@ -192,18 +190,18 @@ export function createMockClient(): MockRqliteClient {
     const n = (counts.get(method) ?? 0) + 1
     counts.set(method, n)
     if (errorOverride !== undefined) {
-      return errorOverride as MockResults[M]
+      throw errorOverride
     }
     const responder = (responders.get(method) ?? results[method]) as MockResponder<M>
-    const result = await responder(recorded, n)
-    return fresh(result) as MockResults[M]
+    // A fresh copy, so a caller's mutation never reaches the next call.
+    return structuredClone(await responder(recorded, n))
   }
 
   /** Set a fixed success for a method, kept as a private copy. */
   function fixed(method: MockMethod, value: unknown): void {
     const copy = structuredClone(value)
     responders.delete(method)
-    ;(results as Record<MockMethod, MockResponder<MockMethod>>)[method] = () => ok(copy)
+    ;(results as Record<MockMethod, MockResponder<MockMethod>>)[method] = () => copy
   }
 
   const client = {
@@ -220,9 +218,7 @@ export function createMockClient(): MockRqliteClient {
       signal?: AbortSignal,
       callOptions?: RawCallOptions
     ) {
-      return respond("get", { path, options: params, signal, callOptions }) as Promise<
-        Result<T, RqliteClientError>
-      >
+      return respond("get", { path, options: params, signal, callOptions }) as Promise<T>
     },
     async post<T>(
       path: string,
@@ -231,9 +227,7 @@ export function createMockClient(): MockRqliteClient {
       signal?: AbortSignal,
       callOptions?: RawCallOptions
     ) {
-      return respond("post", { path, body, options: params, signal, callOptions }) as Promise<
-        Result<T, RqliteClientError>
-      >
+      return respond("post", { path, body, options: params, signal, callOptions }) as Promise<T>
     },
     execute: (async (sql: string, params?: SqlParam[], options?: ExecuteOptions) =>
       respond("execute", { sql, params, options })) as ExecuteMethod,
@@ -247,12 +241,9 @@ export function createMockClient(): MockRqliteClient {
     },
     async *queryPaginated(sql, params, options) {
       const result = await respond("queryPaginated", { sql, params, options })
-      if (!result.ok) {
-        throw result.error
-      }
       const pageSize = options?.pageSize ?? 100
-      const { columns, types, values, time } = result.value
-      let offset = options?.offset ?? 0
+      const { columns, types, values, time } = result
+      let offset = options?.mode === "keyset" ? 0 : (options?.offset ?? 0)
       for (;;) {
         const page = values.slice(offset, offset + pageSize)
         const hasMore = offset + pageSize < values.length
@@ -309,7 +300,7 @@ export function createMockClient(): MockRqliteClient {
     setNodesResult(result: ClusterNode[]) {
       fixed("nodes", result)
     },
-    setError(error: Result<never, RqliteClientError>) {
+    setError(error: RqliteClientError) {
       errorOverride = error
     },
     clearError() {
@@ -352,21 +343,13 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 function applied(result: ExecuteResult): MockResponder<"execute"> {
   return (call) =>
     (call.options as ExecuteOptions | undefined)?.queue === true
-      ? ok({ queued: true, sequenceNumber: "1" })
-      : ok(result)
+      ? { queued: true, sequenceNumber: "1" }
+      : result
 }
 
 /** One copy of a single statement's result per statement in a batch call. */
-function perStatement<T>(
-  call: MockClientCall,
-  result: Result<T, RqliteClientError>
-): Result<T[], RqliteClientError> {
-  return result.ok ? ok((call.statements ?? []).map(() => result.value)) : result
-}
-
-/** A fresh copy of a success, so a caller's mutation never reaches the next call. */
-function fresh<T>(result: Result<T, RqliteClientError>): Result<T, RqliteClientError> {
-  return result.ok ? ok(structuredClone(result.value)) : result
+function perStatement<T>(call: MockClientCall, result: T): T[] {
+  return (call.statements ?? []).map(() => result)
 }
 
 /** Freeze a value and everything it holds. */

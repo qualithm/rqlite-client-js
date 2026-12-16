@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { RqliteClient } from "../../client"
 import { ConnectionError } from "../../errors"
+import { settle } from "../settle"
 
 // qualithm/pm#5317: a caller abort or destroy() stops a request at once, without retrying, and says
 // which it was.
@@ -47,7 +48,9 @@ describe("abort and destroy", () => {
     const controller = new AbortController()
     const reason = new Error("caller gave up")
 
-    const pending = createClient().query("SELECT 1", undefined, { signal: controller.signal })
+    const pending = settle(
+      createClient().query("SELECT 1", undefined, { signal: controller.signal })
+    )
     await vi.waitFor(() => {
       expect(fetchMock).toHaveBeenCalledTimes(1)
     })
@@ -66,7 +69,7 @@ describe("abort and destroy", () => {
     const fetchMock = hangingFetch()
     const client = createClient()
 
-    const pending = client.query("SELECT 1")
+    const pending = settle(client.query("SELECT 1"))
     await vi.waitFor(() => {
       expect(fetchMock).toHaveBeenCalledTimes(1)
     })
@@ -82,7 +85,7 @@ describe("abort and destroy", () => {
     const fetchMock = hangingFetch()
     const client = createClient()
 
-    const pending = client.ready()
+    const pending = settle(client.ready())
     await vi.waitFor(() => {
       expect(fetchMock).toHaveBeenCalledTimes(1)
     })
@@ -98,7 +101,9 @@ describe("abort and destroy", () => {
     vi.stubGlobal("fetch", fetchMock)
     const controller = new AbortController()
 
-    const pending = createClient().query("SELECT 1", undefined, { signal: controller.signal })
+    const pending = settle(
+      createClient().query("SELECT 1", undefined, { signal: controller.signal })
+    )
     await vi.waitFor(() => {
       expect(fetchMock).toHaveBeenCalledTimes(1)
     })
@@ -123,7 +128,7 @@ describe("abort and destroy", () => {
       timeoutMs: 20
     })
 
-    const error = connectionError(await client.query("SELECT 1"))
+    const error = connectionError(await settle(client.query("SELECT 1")))
 
     expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(String(fetchMock.mock.calls[1]?.[0])).toContain("localhost:4003")

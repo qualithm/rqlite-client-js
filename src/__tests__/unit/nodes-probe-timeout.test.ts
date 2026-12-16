@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { RqliteClient } from "../../client"
 import type { RqliteConfig } from "../../types"
+import { settle } from "../settle"
 
 // qualithm/pm#5354: `/nodes` is told to give up on a hung member before the client gives up on it.
 
@@ -61,7 +62,7 @@ describe("/nodes probe timeout", () => {
   it("reports a hung member as unreachable instead of timing out", async () => {
     const calls = clusterWithHungMember()
 
-    const result = await createClient().nodes()
+    const result = await settle(createClient().nodes())
 
     expect(result).toMatchObject({
       ok: true,
@@ -74,14 +75,14 @@ describe("/nodes probe timeout", () => {
   it("derives the probe timeout from the call's own timeout", async () => {
     const calls = clusterWithHungMember()
 
-    expect((await createClient().nodes({ timeoutMs: 50 })).ok).toBe(true)
+    expect((await settle(createClient().nodes({ timeoutMs: 50 }))).ok).toBe(true)
     expect(calls[0].searchParams.get("timeout")).toBe("40ms")
   })
 
   it("sends probeTimeoutMs when given", async () => {
     const calls = clusterWithHungMember()
 
-    expect((await createClient().nodes({ probeTimeoutMs: 20 })).ok).toBe(true)
+    expect((await settle(createClient().nodes({ probeTimeoutMs: 20 }))).ok).toBe(true)
     expect(calls[0].searchParams.get("timeout")).toBe("20ms")
   })
 
@@ -89,7 +90,7 @@ describe("/nodes probe timeout", () => {
     const calls = clusterWithHungMember()
     const client = createClient({ clusterDiscovery: true })
 
-    await client.query("SELECT 1")
+    await settle(client.query("SELECT 1"))
     const { discoveryRun } = client as unknown as { discoveryRun: Promise<boolean> }
 
     expect(await discoveryRun).toBe(true)

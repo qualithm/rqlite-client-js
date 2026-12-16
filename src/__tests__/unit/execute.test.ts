@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { RqliteClient } from "../../client"
 import { ConnectionError, QueryError } from "../../errors"
-import { isErr, isOk } from "../../result"
+import { isErr, isOk, settle } from "../settle"
 
 // =============================================================================
 // Helpers
@@ -58,7 +58,7 @@ describe("RqliteClient execute", () => {
       })
       const client = createClient()
 
-      const result = await client.execute("INSERT INTO foo VALUES(1, 'bar')")
+      const result = await settle(client.execute("INSERT INTO foo VALUES(1, 'bar')"))
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -78,7 +78,7 @@ describe("RqliteClient execute", () => {
       })
       const client = createClient()
 
-      const result = await client.execute("INSERT INTO foo VALUES(?, ?)", [2, "baz"])
+      const result = await settle(client.execute("INSERT INTO foo VALUES(?, ?)", [2, "baz"]))
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -97,13 +97,13 @@ describe("RqliteClient execute", () => {
       })
       const client = createClient()
 
-      await client.execute("CREATE TABLE foo (id INTEGER PRIMARY KEY, name TEXT)")
+      await settle(client.execute("CREATE TABLE foo (id INTEGER PRIMARY KEY, name TEXT)"))
 
       const body = JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string) as unknown[]
       expect(body).toEqual([["CREATE TABLE foo (id INTEGER PRIMARY KEY, name TEXT)"]])
     })
 
-    it("returns QueryError when rqlite reports a statement error", async () => {
+    it("rejects with QueryError when rqlite reports a statement error", async () => {
       mockFetch({
         ok: true,
         status: 200,
@@ -113,7 +113,7 @@ describe("RqliteClient execute", () => {
       })
       const client = createClient()
 
-      const result = await client.execute("SELEC 1")
+      const result = await settle(client.execute("SELEC 1"))
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -122,7 +122,7 @@ describe("RqliteClient execute", () => {
       }
     })
 
-    it("returns ConnectionError on empty response", async () => {
+    it("rejects with ConnectionError on empty response", async () => {
       mockFetch({
         ok: true,
         status: 200,
@@ -130,7 +130,7 @@ describe("RqliteClient execute", () => {
       })
       const client = createClient()
 
-      const result = await client.execute("INSERT INTO foo VALUES(1)")
+      const result = await settle(client.execute("INSERT INTO foo VALUES(1)"))
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -139,7 +139,7 @@ describe("RqliteClient execute", () => {
       }
     })
 
-    it("returns ConnectionError when results field is missing", async () => {
+    it("rejects with ConnectionError when results field is missing", async () => {
       mockFetch({
         ok: true,
         status: 200,
@@ -147,7 +147,7 @@ describe("RqliteClient execute", () => {
       })
       const client = createClient()
 
-      const result = await client.execute("INSERT INTO foo VALUES(1)")
+      const result = await settle(client.execute("INSERT INTO foo VALUES(1)"))
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -164,7 +164,7 @@ describe("RqliteClient execute", () => {
       })
       const client = createClient()
 
-      const result = await client.execute("DELETE FROM foo")
+      const result = await settle(client.execute("DELETE FROM foo"))
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -189,10 +189,12 @@ describe("RqliteClient execute", () => {
       })
       const client = createClient()
 
-      const result = await client.executeBatch([
-        ["INSERT INTO foo VALUES(?, ?)", 1, "bar"],
-        ["INSERT INTO foo VALUES(?, ?)", 2, "baz"]
-      ])
+      const result = await settle(
+        client.executeBatch([
+          ["INSERT INTO foo VALUES(?, ?)", 1, "bar"],
+          ["INSERT INTO foo VALUES(?, ?)", 2, "baz"]
+        ])
+      )
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -202,7 +204,7 @@ describe("RqliteClient execute", () => {
       }
     })
 
-    it("returns QueryError if any statement fails", async () => {
+    it("rejects with QueryError if any statement fails", async () => {
       mockFetch({
         ok: true,
         status: 200,
@@ -215,10 +217,12 @@ describe("RqliteClient execute", () => {
       })
       const client = createClient()
 
-      const result = await client.executeBatch([
-        ["INSERT INTO foo VALUES(1, 'a')"],
-        ["INSERT INTO foo VALUES(1, 'b')"]
-      ])
+      const result = await settle(
+        client.executeBatch([
+          ["INSERT INTO foo VALUES(1, 'a')"],
+          ["INSERT INTO foo VALUES(1, 'b')"]
+        ])
+      )
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -237,7 +241,7 @@ describe("RqliteClient execute", () => {
       })
       const client = createClient()
 
-      await client.execute("INSERT INTO foo VALUES(1)", undefined, { transaction: true })
+      await settle(client.execute("INSERT INTO foo VALUES(1)", undefined, { transaction: true }))
 
       const url = fetchMock.mock.calls[0]?.[0] as string
       expect(url).toContain("transaction=")
@@ -251,7 +255,7 @@ describe("RqliteClient execute", () => {
       })
       const client = createClient()
 
-      await client.execute("INSERT INTO foo VALUES(1)", undefined, { queue: true })
+      await settle(client.execute("INSERT INTO foo VALUES(1)", undefined, { queue: true }))
 
       const url = fetchMock.mock.calls[0]?.[0] as string
       expect(url).toContain("queue=")
@@ -265,7 +269,9 @@ describe("RqliteClient execute", () => {
       })
       const client = createClient()
 
-      await client.execute("INSERT INTO foo VALUES(1)", undefined, { queue: true, wait: true })
+      await settle(
+        client.execute("INSERT INTO foo VALUES(1)", undefined, { queue: true, wait: true })
+      )
 
       const url = fetchMock.mock.calls[0]?.[0] as string
       expect(url).toContain("wait=")
@@ -279,9 +285,11 @@ describe("RqliteClient execute", () => {
       })
       const client = createClient()
 
-      const result = await client.executeBatch(
-        [["INSERT INTO foo VALUES(1)"], ["INSERT INTO foo VALUES(2)"]],
-        { queue: true, wait: true }
+      const result = await settle(
+        client.executeBatch([["INSERT INTO foo VALUES(1)"], ["INSERT INTO foo VALUES(2)"]], {
+          queue: true,
+          wait: true
+        })
       )
 
       expect(isOk(result)).toBe(true)
@@ -301,7 +309,7 @@ describe("RqliteClient execute", () => {
       })
       const client = createClient()
 
-      await client.execute("INSERT INTO foo VALUES(1)")
+      await settle(client.execute("INSERT INTO foo VALUES(1)"))
 
       const url = fetchMock.mock.calls[0]?.[0] as string
       expect(url).not.toContain("transaction")
@@ -317,7 +325,7 @@ describe("RqliteClient execute", () => {
       })
       const client = createClient()
 
-      await client.execute("CREATE TABLE foo (id INTEGER)")
+      await settle(client.execute("CREATE TABLE foo (id INTEGER)"))
 
       const url = fetchMock.mock.calls[0]?.[0] as string
       expect(url).toContain("/db/execute")

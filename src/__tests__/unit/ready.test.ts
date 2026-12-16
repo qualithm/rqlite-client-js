@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { RqliteClient } from "../../client"
 import { ConnectionError, type RqliteClientError } from "../../errors"
 import type { Result } from "../../result"
+import { settle } from "../settle"
 
 // qualithm/pm#5330: ready() answers for the configured host alone.
 
@@ -37,19 +38,19 @@ describe("ready() single-node contract", () => {
     const fetchMock = vi.fn(async () => Promise.resolve(new Response(READY)))
     vi.stubGlobal("fetch", fetchMock)
 
-    expect(await createClient().ready()).toMatchObject({
+    expect(await settle(createClient().ready())).toMatchObject({
       ok: true,
       value: { ready: true, url: "http://localhost:4001" }
     })
     expect(urls(fetchMock)).toEqual(["http://localhost:4001/readyz"])
   })
 
-  it("returns an error naming the host when it refuses, without asking a peer", async () => {
+  it("rejects with an error naming the host when it refuses, without asking a peer", async () => {
     const refused = Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" })
     const fetchMock = vi.fn().mockRejectedValueOnce(refused).mockResolvedValue(new Response(READY))
     vi.stubGlobal("fetch", fetchMock)
 
-    const error = connectionError(await createClient().ready())
+    const error = connectionError(await settle(createClient().ready()))
 
     expect(error.url).toContain("localhost:4001")
     expect(error.cause).toBe(refused)
@@ -64,7 +65,7 @@ describe("ready() single-node contract", () => {
       )
     vi.stubGlobal("fetch", fetchMock)
 
-    expect(connectionError(await createClient().ready()).status).toBe(301)
+    expect(connectionError(await settle(createClient().ready())).status).toBe(301)
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
@@ -79,7 +80,7 @@ describe("ready() single-node contract", () => {
     )
     vi.stubGlobal("fetch", fetchMock)
 
-    const error = connectionError(await createClient().ready({ timeoutMs: 20 }))
+    const error = connectionError(await settle(createClient().ready({ timeoutMs: 20 })))
 
     expect(error.reason).toBe("timeout")
     expect(fetchMock).toHaveBeenCalledTimes(1)

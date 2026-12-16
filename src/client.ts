@@ -11,9 +11,9 @@ import {
   type RqliteClientError
 } from "./errors.js"
 import { IllFormedStringError, parseLosslessJson, stringifyJson } from "./json.js"
-import { checkPage, selectFrom } from "./pagination.js"
+import { checkPage, keyOf, keysetSql, selectFrom } from "./pagination.js"
 import { PeerHealth } from "./peer-health.js"
-import { err, ok, type Result } from "./result.js"
+import { err, ok, type Result, unwrap } from "./result.js"
 import { encodeStatements } from "./statements.js"
 import type {
   AppliedExecuteOptions,
@@ -148,7 +148,11 @@ const NOOP_LOGGER: RqliteLogger = {
   warn: () => undefined
 }
 
-/** rqlite HTTP client with connection management and authentication. */
+/**
+ * rqlite HTTP client with connection management and authentication.
+ *
+ * Every method that talks to rqlite rejects with a {@link RqliteClientError} when it fails.
+ */
 export class RqliteClient implements RqliteClientLike {
   private readonly scheme: "http" | "https"
   private readonly allowedSchemes: Set<string>
@@ -237,7 +241,7 @@ export class RqliteClient implements RqliteClientLike {
   /**
    * Destroy the client, aborting all in-flight and future requests.
    *
-   * Pending requests stop at once, without retrying, and return a `ConnectionError` "client is
+   * Pending requests stop at once, without retrying, and reject with a `ConnectionError` "client is
    * destroyed"; new requests fail the same way immediately.
    */
   destroy(): void {
@@ -260,9 +264,9 @@ export class RqliteClient implements RqliteClientLike {
     params?: Record<string, string>,
     signal?: AbortSignal,
     options?: RawCallOptions
-  ): Promise<Result<T, RqliteClientError>> {
+  ): Promise<T> {
     if (!isNodePath(path)) {
-      return err(new ConnectionError("path is not relative to the node"))
+      throw new ConnectionError("path is not relative to the node")
     }
     return this.request<T>({ method: "GET", path, params, signal, ...options })
   }
@@ -288,9 +292,9 @@ export class RqliteClient implements RqliteClientLike {
     params?: Record<string, string>,
     signal?: AbortSignal,
     options?: RawCallOptions
-  ): Promise<Result<T, RqliteClientError>> {
+  ): Promise<T> {
     if (!isNodePath(path)) {
-      return err(new ConnectionError("path is not relative to the node"))
+      throw new ConnectionError("path is not relative to the node")
     }
     return this.request<T>({
       method: "POST",
@@ -316,35 +320,32 @@ export class RqliteClient implements RqliteClientLike {
    *
    * // Queued: returns once rqlite has accepted the write, before it is applied
    * const queued = await client.execute("INSERT INTO foo VALUES(?, ?)", [2, "baz"], { queue: true })
-   * if (queued.ok) console.log(queued.value.sequenceNumber)
+   * console.log(queued.sequenceNumber)
    * ```
    */
   async execute(
     sql: string,
     params: SqlParam[] | undefined,
     options: QueuedExecuteOptions
-  ): Promise<Result<QueuedResult, RqliteClientError>>
+  ): Promise<QueuedResult>
   async execute(
     sql: string,
     params?: SqlParam[],
     options?: AppliedExecuteOptions
-  ): Promise<Result<ExecuteResult, RqliteClientError>>
+  ): Promise<ExecuteResult>
   async execute(
     sql: string,
     params?: SqlParam[],
     options?: ExecuteOptions
-  ): Promise<Result<ExecuteResult | QueuedResult, RqliteClientError>>
+  ): Promise<ExecuteResult | QueuedResult>
   async execute(
     sql: string,
     params?: SqlParam[],
     options?: ExecuteOptions
-  ): Promise<Result<ExecuteResult | QueuedResult, RqliteClientError>> {
+  ): Promise<ExecuteResult | QueuedResult> {
     const statement: Statement = params !== undefined ? [sql, ...params] : [sql]
     const result = await this.executeBatch([statement], options)
-    if (!result.ok) {
-      return result
-    }
-    return ok(Array.isArray(result.value) ? result.value[0] : result.value)
+    return Array.isArray(result) ? result[0] : result
   }
 
   /**
@@ -358,38 +359,32 @@ export class RqliteClient implements RqliteClientLike {
    * ], { transaction: true })
    * ```
    */
-  async executeBatch(
-    statements: Statement[],
-    options: QueuedExecuteOptions
-  ): Promise<Result<QueuedResult, RqliteClientError>>
+  async executeBatch(statements: Statement[], options: QueuedExecuteOptions): Promise<QueuedResult>
   async executeBatch(
     statements: Statement[],
     options?: AppliedExecuteOptions
-  ): Promise<Result<ExecuteResult[], RqliteClientError>>
+  ): Promise<ExecuteResult[]>
   async executeBatch(
     statements: Statement[],
     options?: ExecuteOptions
-  ): Promise<Result<ExecuteResult[] | QueuedResult, RqliteClientError>>
+  ): Promise<ExecuteResult[] | QueuedResult>
   async executeBatch(
     statements: Statement[],
     options?: ExecuteOptions
-  ): Promise<Result<ExecuteResult[] | QueuedResult, RqliteClientError>> {
+  ): Promise<ExecuteResult[] | QueuedResult> {
     const queued = options?.queue === true
     if (options?.wait === true && !queued) {
-      return err(new QueryError("wait requires queue"))
+      throw new QueryError("wait requires queue")
     }
     if (queued && options.transaction === true) {
-      return err(new QueryError("a queued write cannot be a transaction"))
+      throw new QueryError("a queued write cannot be a transaction")
     }
-    const encoded = encodeStatements(statements, this.allowHexBlobStrings)
-    if (!encoded.ok) {
-      return encoded
-    }
+    const body = encodeStatements(statements, this.allowHexBlobStrings)
     const requestTimeout = options?.timeoutMs ?? this.defaultTimeout
     const call: HttpCall = {
       method: "POST",
       path: "/db/execute",
-      body: encoded.value,
+      body,
       params: withFormat(buildExecuteParams(options, requestTimeout), this.defaults),
       signal: options?.signal,
       timeoutMs: options?.timeoutMs,
@@ -399,31 +394,25 @@ export class RqliteClient implements RqliteClientLike {
       return this.enqueue(call)
     }
     const result = await this.request<RqliteExecuteResponse>(call)
-    return result.ok
-      ? parseExecuteResponse(result.value, statements.length, options?.transaction === true)
-      : result
+    return unwrap(parseExecuteResponse(result, statements.length, options?.transaction === true))
   }
 
   /** Send a queued write, whose reply holds a sequence number and no results. */
-  private async enqueue(call: HttpCall): Promise<Result<QueuedResult, ClientError>> {
+  private async enqueue(call: HttpCall): Promise<QueuedResult> {
     // The sequence number is a 64-bit integer, beyond what JSON.parse keeps exact.
     const result = await this.send<unknown>(
       { ...call, discovers: true },
       async (response, url, writes) =>
         handleResponse(response, url, writes, this.maxResponseBytes, parseLosslessJson)
     )
-    if (result.ok) {
-      return parseQueuedResponse(result.value)
-    }
     // Only a write that waits for its flush is answered 408.
-    return ConnectionError.isError(result.error) && result.error.status === 408
-      ? err(
-          new QueryError("queued write did not flush before the timeout", {
-            outcomeUnknown: true,
-            cause: result.error
-          })
-        )
-      : result
+    if (!result.ok && ConnectionError.isError(result.error) && result.error.status === 408) {
+      throw new QueryError("queued write did not flush before the timeout", {
+        outcomeUnknown: true,
+        cause: result.error
+      })
+    }
+    return parseQueuedResponse(unwrap(result))
   }
 
   /**
@@ -441,20 +430,10 @@ export class RqliteClient implements RqliteClientLike {
    * const result = await client.query("SELECT * FROM foo", undefined, { level: "linearizable" })
    * ```
    */
-  async query(
-    sql: string,
-    params?: SqlParam[],
-    options?: QueryOptions
-  ): Promise<Result<QueryResult, RqliteClientError>> {
+  async query(sql: string, params?: SqlParam[], options?: QueryOptions): Promise<QueryResult> {
     const statement: Statement = params !== undefined ? [sql, ...params] : [sql]
-    const result = await this.queryBatch([statement], options)
-    if (!result.ok) {
-      return result
-    }
-    if (result.value.length === 0) {
-      return err(new ConnectionError("empty query response"))
-    }
-    return ok(result.value[0])
+    const [result] = await this.queryBatch([statement], options)
+    return result
   }
 
   /**
@@ -468,49 +447,48 @@ export class RqliteClient implements RqliteClientLike {
    * ])
    * ```
    */
-  async queryBatch(
-    statements: Statement[],
-    options?: QueryOptions
-  ): Promise<Result<QueryResult[], RqliteClientError>> {
-    const encoded = encodeStatements(statements, this.allowHexBlobStrings)
-    if (!encoded.ok) {
-      return encoded
-    }
+  async queryBatch(statements: Statement[], options?: QueryOptions): Promise<QueryResult[]> {
+    const body = encodeStatements(statements, this.allowHexBlobStrings)
     const queryParams = withFormat(readParams(options, this.defaults), this.defaults)
     const result = await this.request<RqliteQueryResponse>({
       method: "POST",
       path: "/db/query",
-      body: encoded.value,
+      body,
       params: queryParams,
       signal: options?.signal,
       timeoutMs: options?.timeoutMs
     })
-    if (!result.ok) {
-      return result
-    }
-    return parseQueryResponse(result.value, statements.length, false)
+    return unwrap(parseQueryResponse(result, statements.length, false))
   }
 
   /**
    * Execute a paginated query, yielding one page at a time.
    *
-   * Runs the SQL as a subquery with `LIMIT` and `OFFSET`, so it may end in `;`, hold its own `LIMIT`
-   * (the pages stay within it) or be a `UNION`. Each page fetches `pageSize + 1` rows; if the extra
-   * row is present, `hasMore` is `true` and only `pageSize` rows are returned.
+   * The SQL runs as a subquery, so it may end in `;`, hold its own `LIMIT` (the pages stay within
+   * it) or be a `UNION`. Each page fetches `pageSize + 1` rows; if the extra row is present,
+   * `hasMore` is `true` and only `pageSize` rows are returned. Two result columns with the same name
+   * come back as `id` and `id:1`: alias them in the SQL.
    *
-   * Order by a unique key. Without one SQLite promises no order, so pages can skip or repeat rows.
-   * Two result columns with the same name come back as `id` and `id:1`: alias them in the SQL.
+   * - `mode: "keyset"` starts each page after the last key of the one before, so every page costs
+   *   about `pageSize` rows when `key` is indexed. Use it for a large table. `key` sets the order: it
+   *   must be unique and not NULL, and any `ORDER BY` in the SQL is ignored. A row written or removed
+   *   meanwhile never shifts the others.
+   * - `mode: "offset"` (the default) uses `LIMIT` and `OFFSET`, so the server steps over every
+   *   earlier row again for each page: walking N rows scans about `N² / (2 × pageSize)`. Order by a
+   *   unique key. Pages are separate reads, so a row written or removed meanwhile can make a later
+   *   page skip or repeat rows.
    *
    * @throws {QueryError} From the first `next()`, before any request, when `pageSize` isn't a whole
-   *   number of 1 or more or `offset` one of 0 or more.
+   *   number of 1 or more, `offset` isn't one of 0 or more, or `key` is empty. Later, when `key`
+   *   isn't in the result, or a value of it is NULL or an integer too large for a `number`.
    * @throws {RqliteError} The error of a page that fails, which ends the iteration.
    *
    * @example
    * ```ts
    * for await (const page of client.queryPaginated(
-   *   "SELECT * FROM large_table ORDER BY id",
+   *   "SELECT * FROM large_table",
    *   [],
-   *   { pageSize: 100 }
+   *   { mode: "keyset", key: "id", pageSize: 100 }
    * )) {
    *   console.log(page.rows.values.length, page.hasMore)
    * }
@@ -522,37 +500,32 @@ export class RqliteClient implements RqliteClientLike {
     options?: PaginationOptions & QueryOptions
   ): AsyncGenerator<PageResult<QueryResult>, void, undefined> {
     const pageSize = options?.pageSize ?? 100
-    let offset = options?.offset ?? 0
-    checkPage(pageSize, offset)
-    const pagedSql = `${selectFrom(sql)} LIMIT ? OFFSET ?`
+    const keys = options?.mode === "keyset" ? [options.key].flat() : undefined
+    let offset = options?.mode === "keyset" ? 0 : (options?.offset ?? 0)
+    checkPage(pageSize, offset, keys)
 
+    let after: SqlValue[] | undefined
     let hasMore = true
 
     while (hasMore) {
-      const result = await this.query(pagedSql, [...(params ?? []), pageSize + 1, offset], options)
-      // A generator has no result to return its error in, so a failed page throws it.
-      if (!result.ok) {
-        throw result.error
+      const result = await this.query(
+        keys === undefined
+          ? `${selectFrom(sql)} LIMIT ? OFFSET ?`
+          : keysetSql(sql, keys, after !== undefined),
+        keys === undefined
+          ? [...(params ?? []), pageSize + 1, offset]
+          : [...(params ?? []), ...(after ?? []), pageSize + 1],
+        options
+      )
+      const { columns, types, values: fetched, time } = result
+      hasMore = fetched.length > pageSize
+      const values = hasMore ? fetched.slice(0, pageSize) : fetched
+      // Before the yield, so a key that can't be paged by fails while its page is still unread.
+      if (keys !== undefined && hasMore) {
+        after = keyOf(columns, values[values.length - 1], keys)
       }
 
-      const allValues = result.value.values
-      const pageHasMore = allValues.length > pageSize
-      const pageValues = pageHasMore ? allValues.slice(0, pageSize) : allValues
-
-      yield {
-        rows: {
-          columns: result.value.columns,
-          types: result.value.types,
-          values: pageValues,
-          time: result.value.time
-        },
-        offset,
-        hasMore: pageHasMore,
-        pageSize
-      }
-
-      hasMore = pageHasMore
-
+      yield { rows: { columns, types, values, time }, offset, hasMore, pageSize }
       offset += pageSize
     }
   }
@@ -572,37 +545,29 @@ export class RqliteClient implements RqliteClientLike {
    *   ["SELECT * FROM foo"],
    * ], { transaction: true })
    *
-   * if (results.ok) {
-   *   for (const r of results.value) {
-   *     if (r.type === "execute") console.log(r.rowsAffected)
-   *     if (r.type === "query") console.log(r.columns, r.values)
-   *   }
+   * for (const r of results) {
+   *   if (r.type === "execute") console.log(r.rowsAffected)
+   *   if (r.type === "query") console.log(r.columns, r.values)
    * }
    * ```
    */
   async requestBatch(
     statements: Statement[],
     options?: RequestBatchOptions
-  ): Promise<Result<RequestResult[], RqliteClientError>> {
-    const encoded = encodeStatements(statements, this.allowHexBlobStrings)
-    if (!encoded.ok) {
-      return encoded
-    }
+  ): Promise<RequestResult[]> {
+    const body = encodeStatements(statements, this.allowHexBlobStrings)
     const params = withFormat(buildRequestParams(options, this.defaults), this.defaults)
     const result = await this.request<RqliteRequestResponse>({
       method: "POST",
       path: "/db/request",
-      body: encoded.value,
+      body,
       params,
       signal: options?.signal,
       timeoutMs: options?.timeoutMs,
       // A unified request may carry writes.
       idempotent: false
     })
-    if (!result.ok) {
-      return result
-    }
-    return parseRequestResponse(result.value, statements.length, options?.transaction === true)
+    return unwrap(parseRequestResponse(result, statements.length, options?.transaction === true))
   }
 
   /**
@@ -614,10 +579,10 @@ export class RqliteClient implements RqliteClientLike {
    * @example
    * ```ts
    * const result = await client.status()
-   * if (result.ok) console.log(result.value)
+   * console.log(result)
    * ```
    */
-  async status(): Promise<Result<Record<string, unknown>, RqliteClientError>> {
+  async status(): Promise<Record<string, unknown>> {
     return this.get<Record<string, unknown>>("/status")
   }
 
@@ -629,21 +594,15 @@ export class RqliteClient implements RqliteClientLike {
    *
    * @example
    * ```ts
-   * const result = await client.serverVersion()
-   * if (result.ok) console.log(result.value) // "v9.4.5"
+   * const version = await client.serverVersion()
+   * console.log(version) // "v10.7.1"
    * ```
    */
-  async serverVersion(): Promise<Result<string | undefined, RqliteClientError>> {
-    const result = await this.status()
-    if (!result.ok) {
-      return result
-    }
-    const { build } = result.value
-    if (typeof build === "object" && build !== null && "version" in build) {
-      const { version } = build as Record<string, unknown>
-      return ok(typeof version === "string" ? version : undefined)
-    }
-    return ok(undefined)
+  async serverVersion(): Promise<string | undefined> {
+    const status: unknown = await this.status()
+    const build = isRecord(status) ? status.build : undefined
+    const version = isRecord(build) ? build.version : undefined
+    return typeof version === "string" ? version : undefined
   }
 
   /**
@@ -659,19 +618,19 @@ export class RqliteClient implements RqliteClientLike {
    *
    * @example
    * ```ts
-   * const result = await client.ready()
-   * if (result.ok && result.value.ready) {
-   *   console.log(result.value.url, "is ready")
+   * const { ready, url } = await client.ready()
+   * if (ready) {
+   *   console.log(url, "is ready")
    * }
    * ```
    */
-  async ready(options?: ReadyOptions): Promise<Result<ReadyResult, RqliteClientError>> {
+  async ready(options?: ReadyOptions): Promise<ReadyResult> {
     const params: Record<string, string> = {}
     if (options?.noleader === true) {
       params.noleader = ""
     }
     const result = await this.sendToHost("/readyz", params, options, this.readReadiness)
-    return result.ok ? ok({ ...result.value, url: this.seeds[0] }) : result
+    return { ...result, url: this.seeds[0] }
   }
 
   /**
@@ -683,21 +642,18 @@ export class RqliteClient implements RqliteClientLike {
    *
    * @example
    * ```ts
-   * const result = await client.isLeader()
-   * if (result.ok) console.log(result.value) // true on the leader
+   * console.log(await client.isLeader()) // true on the leader
    * ```
    */
-  async isLeader(options?: CallOptions): Promise<Result<boolean, RqliteClientError>> {
-    const result = await this.sendToHost<unknown>("/status", {}, options, this.readJsonBody)
-    if (!result.ok) {
-      return result
-    }
-    const store = isRecord(result.value) ? result.value.store : undefined
+  async isLeader(options?: CallOptions): Promise<boolean> {
+    const status = await this.sendToHost<unknown>("/status", {}, options, this.readJsonBody)
+    const store = isRecord(status) ? status.store : undefined
     const raft = isRecord(store) ? store.raft : undefined
     const state = isRecord(raft) ? raft.state : undefined
-    return typeof state === "string"
-      ? ok(state === "Leader")
-      : err(new ConnectionError("no raft state in status response", { url: this.seeds[0] }))
+    if (typeof state !== "string") {
+      throw new ConnectionError("no raft state in status response", { url: this.seeds[0] })
+    }
+    return state === "Leader"
   }
 
   /** GET a path from the configured host alone: one attempt, no failover, no redirect. */
@@ -706,8 +662,8 @@ export class RqliteClient implements RqliteClientLike {
     params: Record<string, string>,
     options: CallOptions | undefined,
     interpret: Interpret<T>
-  ): Promise<Result<T, ClientError>> {
-    return this.send(
+  ): Promise<T> {
+    const result = await this.send(
       {
         method: "GET",
         path,
@@ -720,6 +676,7 @@ export class RqliteClient implements RqliteClientLike {
       },
       interpret
     )
+    return unwrap(result)
   }
 
   /**
@@ -734,15 +691,12 @@ export class RqliteClient implements RqliteClientLike {
    *
    * @example
    * ```ts
-   * const result = await client.nodes()
-   * if (result.ok) {
-   *   for (const node of result.value) {
-   *     console.log(node.id, node.leader ? "(leader)" : "")
-   *   }
+   * for (const node of await client.nodes()) {
+   *   console.log(node.id, node.leader ? "(leader)" : "")
    * }
    * ```
    */
-  async nodes(options?: NodesOptions): Promise<Result<ClusterNode[], RqliteClientError>> {
+  async nodes(options?: NodesOptions): Promise<ClusterNode[]> {
     const timeoutMs = options?.timeoutMs ?? this.defaultTimeout
     const params = nodesParams(options?.probeTimeoutMs ?? serverTimeoutMs(timeoutMs))
     if (options?.nonvoters === true) {
@@ -755,11 +709,11 @@ export class RqliteClient implements RqliteClientLike {
       timeoutMs,
       signal: options?.signal
     })
-    if (!result.ok) {
-      return result
+    const nodes = parseNodesResponse(result)
+    if (nodes === undefined) {
+      throw new ConnectionError("malformed nodes response")
     }
-    const nodes = parseNodesResponse(result.value)
-    return nodes === undefined ? err(new ConnectionError("malformed nodes response")) : ok(nodes)
+    return nodes
   }
 
   /**
@@ -1141,8 +1095,8 @@ export class RqliteClient implements RqliteClientLike {
   }
 
   /** Send a data request and decode its JSON body. */
-  private async request<T>(call: HttpCall): Promise<Result<T, ClientError>> {
-    return this.send<T>({ ...call, discovers: true }, this.readJsonBody)
+  private async request<T>(call: HttpCall): Promise<T> {
+    return unwrap(await this.send<T>({ ...call, discovers: true }, this.readJsonBody))
   }
 
   /** Interpret a response as JSON, or as the failure its status reports. */
@@ -2273,19 +2227,21 @@ function parseExecuteResponse(
 /**
  * Parse rqlite's reply to a queued write.
  * @param raw the body, parsed with 64-bit integers kept exact
- * @returns the sequence number, or the error rqlite or the response shape reported
+ * @returns the sequence number
+ * @throws {RqliteClientError} the error rqlite or the response shape reported
  */
-function parseQueuedResponse(raw: unknown): Result<QueuedResult, ClientError> {
+function parseQueuedResponse(raw: unknown): QueuedResult {
   const body = isRecord(raw) ? raw : {}
   if (typeof body.error === "string") {
-    return err(new QueryError(body.error, { outcomeUnknown: true }))
+    throw new QueryError(body.error, { outcomeUnknown: true })
   }
   const sequenceNumber = body.sequence_number
-  return typeof sequenceNumber === "bigint" || typeof sequenceNumber === "number"
-    ? ok({ queued: true, sequenceNumber: String(sequenceNumber) })
-    : err(
-        new ConnectionError("missing sequence number in queued response", { outcomeUnknown: true })
-      )
+  if (typeof sequenceNumber !== "bigint" && typeof sequenceNumber !== "number") {
+    throw new ConnectionError("missing sequence number in queued response", {
+      outcomeUnknown: true
+    })
+  }
+  return { queued: true, sequenceNumber: String(sequenceNumber) }
 }
 
 /**

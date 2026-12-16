@@ -4,6 +4,7 @@ import { RqliteClient } from "../../client"
 import { QueryError } from "../../errors"
 import { createMockClient } from "../../testing"
 import type { ExecuteOptions, ExecuteResult, FetchFunction, QueuedResult } from "../../types"
+import { settle } from "../settle"
 
 // qualithm/pm#5326: an accepted queued write is a success that carries its sequence number.
 
@@ -24,24 +25,30 @@ describe("queued writes", () => {
   it.each([{ queue: true }, { queue: true, wait: true }] as const)(
     "return the exact sequence number with %o",
     async (options) => {
-      expect(await client.execute(SQL, undefined, options)).toEqual({ ok: true, value: QUEUED })
-      expect(await client.executeBatch([SQL, SQL], options)).toEqual({ ok: true, value: QUEUED })
+      expect(await settle(client.execute(SQL, undefined, options))).toEqual({
+        ok: true,
+        value: QUEUED
+      })
+      expect(await settle(client.executeBatch([SQL, SQL], options))).toEqual({
+        ok: true,
+        value: QUEUED
+      })
     }
   )
 
   it("keep a sequence number within the safe integer range as a string", async () => {
     body = '{"results":[],"sequence_number":7}'
 
-    expect(await client.execute(SQL, [], { queue: true })).toEqual({
+    expect(await settle(client.execute(SQL, [], { queue: true }))).toEqual({
       ok: true,
       value: { queued: true, sequenceNumber: "7" }
     })
   })
 
-  it("return a QueryError for a top-level error", async () => {
+  it("rejects with a QueryError for a top-level error", async () => {
     body = '{"results":[],"error":"queue closed"}'
 
-    const result = await client.execute(SQL, [], { queue: true })
+    const result = await settle(client.execute(SQL, [], { queue: true }))
 
     expect(!result.ok && result.error).toBeInstanceOf(QueryError)
     expect(result).toMatchObject({ error: { message: "queue closed", outcomeUnknown: true } })
@@ -52,7 +59,7 @@ describe("queued writes", () => {
     async (reply) => {
       body = reply
 
-      expect(await client.execute(SQL, [], { queue: true })).toMatchObject({
+      expect(await settle(client.execute(SQL, [], { queue: true }))).toMatchObject({
         ok: false,
         error: { message: "missing sequence number in queued response" }
       })
@@ -63,8 +70,8 @@ describe("queued writes", () => {
     const options = { queue: true, transaction: true, wait } as const
 
     for (const result of [
-      await client.execute(SQL, [], options),
-      await client.executeBatch([SQL, SQL], options)
+      await settle(client.execute(SQL, [], options)),
+      await settle(client.executeBatch([SQL, SQL], options))
     ]) {
       expect(!result.ok && result.error).toBeInstanceOf(QueryError)
       expect(result).toMatchObject({
@@ -75,22 +82,18 @@ describe("queued writes", () => {
   })
 
   it("are typed by the queue option", () => {
-    const options: ExecuteOptions = {}
-    const call = {
+    const either: ExecuteOptions = {}
+    const calls = {
       queued: async () => client.execute(SQL, [], { queue: true }),
       applied: async () => client.execute(SQL, [], { transaction: true }),
-      either: async () => client.execute(SQL, [], options),
+      either: async () => client.execute(SQL, [], either),
       batch: async () => client.executeBatch([SQL], { queue: true })
     }
-    type Value<K extends keyof typeof call> = Extract<
-      Awaited<ReturnType<(typeof call)[K]>>,
-      { ok: true }
-    >["value"]
 
-    expectTypeOf<Value<"queued">>().toEqualTypeOf<QueuedResult>()
-    expectTypeOf<Value<"applied">>().toEqualTypeOf<ExecuteResult>()
-    expectTypeOf<Value<"either">>().toEqualTypeOf<ExecuteResult | QueuedResult>()
-    expectTypeOf<Value<"batch">>().toEqualTypeOf<QueuedResult>()
+    expectTypeOf(calls.queued).returns.resolves.toEqualTypeOf<QueuedResult>()
+    expectTypeOf(calls.applied).returns.resolves.toEqualTypeOf<ExecuteResult>()
+    expectTypeOf(calls.either).returns.resolves.toEqualTypeOf<ExecuteResult | QueuedResult>()
+    expectTypeOf(calls.batch).returns.resolves.toEqualTypeOf<QueuedResult>()
   })
 })
 
@@ -100,9 +103,9 @@ describe("the mock client", () => {
     mock.setExecuteResult({ lastInsertId: 3, rowsAffected: 2 })
     const queued = { ok: true, value: { queued: true, sequenceNumber: "1" } }
 
-    expect(await mock.client.execute(SQL, [], { queue: true })).toEqual(queued)
-    expect(await mock.client.executeBatch([SQL, SQL], { queue: true })).toEqual(queued)
-    expect(await mock.client.executeBatch([SQL])).toEqual({
+    expect(await settle(mock.client.execute(SQL, [], { queue: true }))).toEqual(queued)
+    expect(await settle(mock.client.executeBatch([SQL, SQL], { queue: true }))).toEqual(queued)
+    expect(await settle(mock.client.executeBatch([SQL]))).toEqual({
       ok: true,
       value: [{ lastInsertId: 3, rowsAffected: 2 }]
     })

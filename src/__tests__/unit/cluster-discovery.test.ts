@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { RqliteClient } from "../../client"
 import { ConfigError, ConnectionError } from "../../errors"
-import { isErr, isOk } from "../../result"
+import { isErr, isOk, settle } from "../settle"
 
 // =============================================================================
 // Helpers
@@ -101,7 +101,7 @@ describe("Cluster Discovery", () => {
         timeoutMs: 1000
       })
 
-      const result = await client.execute("INSERT INTO foo VALUES(1)")
+      const result = await settle(client.execute("INSERT INTO foo VALUES(1)"))
 
       expect(isOk(result)).toBe(true)
       // First call went to primary (port 4001), second to seed (port 4003)
@@ -127,7 +127,7 @@ describe("Cluster Discovery", () => {
         timeoutMs: 100
       })
 
-      const result = await client.execute("INSERT INTO foo VALUES(1)")
+      const result = await settle(client.execute("INSERT INTO foo VALUES(1)"))
 
       expect(isErr(result)).toBe(true)
       // With only 1 unique peer, all 3 attempts (0 + maxRetries) should hit the same host
@@ -153,7 +153,7 @@ describe("Cluster Discovery", () => {
         timeoutMs: 100
       })
 
-      const result = await client.execute("INSERT INTO foo VALUES(1)")
+      const result = await settle(client.execute("INSERT INTO foo VALUES(1)"))
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -175,7 +175,7 @@ describe("Cluster Discovery", () => {
 
       const client = new RqliteClient({ host: "localhost:4001" })
 
-      const result = await client.execute("INSERT INTO foo VALUES(1)")
+      const result = await settle(client.execute("INSERT INTO foo VALUES(1)"))
 
       expect(isOk(result)).toBe(true)
       expect(fetchMock.mock.calls[0][0]).toContain("localhost:4001")
@@ -216,7 +216,7 @@ describe("Cluster Discovery", () => {
         clusterDiscovery: true
       })
 
-      await client.execute("INSERT INTO foo VALUES(1)")
+      await settle(client.execute("INSERT INTO foo VALUES(1)"))
 
       // Flush background promises
       await vi.runAllTimersAsync()
@@ -234,7 +234,7 @@ describe("Cluster Discovery", () => {
         clusterDiscovery: false
       })
 
-      await client.execute("INSERT INTO foo VALUES(1)")
+      await settle(client.execute("INSERT INTO foo VALUES(1)"))
 
       await vi.runAllTimersAsync()
 
@@ -255,7 +255,7 @@ describe("Cluster Discovery", () => {
       })
 
       // Should not throw
-      await expect(client.execute("INSERT INTO foo VALUES(1)")).resolves.toBeDefined()
+      await expect(settle(client.execute("INSERT INTO foo VALUES(1)"))).resolves.toBeDefined()
       await vi.runAllTimersAsync()
     })
 
@@ -272,7 +272,7 @@ describe("Cluster Discovery", () => {
       })
 
       // Should not throw even when /nodes returns non-ok
-      await expect(client.execute("INSERT INTO foo VALUES(1)")).resolves.toBeDefined()
+      await expect(settle(client.execute("INSERT INTO foo VALUES(1)"))).resolves.toBeDefined()
       await vi.runAllTimersAsync()
 
       expect(fetchMock).toHaveBeenCalledTimes(2)
@@ -308,9 +308,9 @@ describe("Cluster Discovery", () => {
         retryBaseDelayMs: 0
       })
 
-      await client.execute("INSERT INTO foo VALUES(1)")
+      await settle(client.execute("INSERT INTO foo VALUES(1)"))
       await vi.runAllTimersAsync()
-      await client.execute("INSERT INTO foo VALUES(2)")
+      await settle(client.execute("INSERT INTO foo VALUES(2)"))
 
       const urls = fetchMock.mock.calls.slice(2).map((call) => String(call[0]))
       expect(urls.some((url) => url.includes("localhost:4003"))).toBe(true)
@@ -344,9 +344,9 @@ describe("Cluster Discovery", () => {
         maxResponseBytes: 4096
       })
 
-      await client.execute("INSERT INTO foo VALUES(1)")
+      await settle(client.execute("INSERT INTO foo VALUES(1)"))
       await vi.runAllTimersAsync()
-      await client.execute("INSERT INTO foo VALUES(2)")
+      await settle(client.execute("INSERT INTO foo VALUES(2)"))
 
       expect(fetchMock.mock.calls[3]?.[0] as string).toContain("localhost:4001")
     })
@@ -373,7 +373,7 @@ describe("Cluster Discovery", () => {
       })
 
       // Should not throw — discovery is fire-and-forget
-      await expect(client.execute("INSERT INTO foo VALUES(1)")).resolves.toBeDefined()
+      await expect(settle(client.execute("INSERT INTO foo VALUES(1)"))).resolves.toBeDefined()
 
       // Advance past the discovery timeout so controller.abort() fires
       await vi.advanceTimersByTimeAsync(200)
@@ -424,10 +424,10 @@ describe("Cluster Discovery", () => {
         retryBaseDelayMs: 0
       })
 
-      await client.execute("INSERT INTO foo VALUES(1)")
+      await settle(client.execute("INSERT INTO foo VALUES(1)"))
       await vi.runAllTimersAsync()
 
-      const result = await client.execute("INSERT INTO foo VALUES(2)")
+      const result = await settle(client.execute("INSERT INTO foo VALUES(2)"))
       expect(isOk(result)).toBe(true)
 
       // After discovery, the second execute's retry should use a discovered peer
@@ -469,10 +469,10 @@ describe("Cluster Discovery", () => {
         retryBaseDelayMs: 0
       })
 
-      await client.execute("INSERT INTO foo VALUES(1)")
+      await settle(client.execute("INSERT INTO foo VALUES(1)"))
       await vi.runAllTimersAsync()
 
-      const result = await client.execute("INSERT INTO foo VALUES(2)")
+      const result = await settle(client.execute("INSERT INTO foo VALUES(2)"))
       expect(isOk(result)).toBe(true)
 
       // Unreachable node (4003) should NOT appear in retry attempts
@@ -508,7 +508,7 @@ describe("Cluster Discovery", () => {
         timeoutMs: 100
       })
 
-      const result = await client.execute("INSERT INTO foo VALUES(1)")
+      const result = await settle(client.execute("INSERT INTO foo VALUES(1)"))
 
       expect(isErr(result)).toBe(true)
       expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
@@ -534,14 +534,14 @@ describe("Cluster Discovery", () => {
         timeoutMs: 100
       })
 
-      await client.execute("INSERT INTO foo VALUES(1)")
+      await settle(client.execute("INSERT INTO foo VALUES(1)"))
 
       expect(new Set(fetchMock.mock.calls.map(([url]) => String(url)))).toEqual(
         new Set(["http://localhost:4001/db/execute?blob_array="])
       )
     })
 
-    it("returns error after maxRetries when all peers fail", async () => {
+    it("rejects after maxRetries when all peers fail", async () => {
       const fetchMock = vi.fn().mockImplementation(networkError)
       vi.stubGlobal("fetch", fetchMock)
 
@@ -553,7 +553,7 @@ describe("Cluster Discovery", () => {
         timeoutMs: 100
       })
 
-      const result = await client.execute("INSERT INTO foo VALUES(1)")
+      const result = await settle(client.execute("INSERT INTO foo VALUES(1)"))
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -625,7 +625,7 @@ describe("Cluster Discovery", () => {
         retryBaseDelayMs: 0
       })
 
-      const result = await client.execute("INSERT INTO foo VALUES(1)")
+      const result = await settle(client.execute("INSERT INTO foo VALUES(1)"))
 
       expect(isOk(result)).toBe(true)
       expect(fetchMock.mock.calls.map((call) => call[0] as string)).toEqual([
@@ -655,10 +655,10 @@ describe("Cluster Discovery", () => {
         logger
       })
 
-      await client.execute("INSERT INTO foo VALUES(1)")
+      await settle(client.execute("INSERT INTO foo VALUES(1)"))
       await vi.runAllTimersAsync()
 
-      const result = await client.execute("INSERT INTO foo VALUES(2)")
+      const result = await settle(client.execute("INSERT INTO foo VALUES(2)"))
       expect(isErr(result)).toBe(true)
 
       const urls = fetchMock.mock.calls.map((call) => call[0] as string)
@@ -695,7 +695,7 @@ describe("Cluster Discovery", () => {
 
       const client = new RqliteClient({ host: "localhost:4001", tls: true, logger })
 
-      await client.execute("INSERT INTO foo VALUES(1)")
+      await settle(client.execute("INSERT INTO foo VALUES(1)"))
       await vi.runAllTimersAsync()
 
       expect(logger.warn).toHaveBeenCalledTimes(1)
@@ -722,9 +722,9 @@ describe("Cluster Discovery", () => {
         retryBaseDelayMs: 0
       })
 
-      await client.execute("INSERT INTO foo VALUES(1)")
+      await settle(client.execute("INSERT INTO foo VALUES(1)"))
       await vi.runAllTimersAsync()
-      expect(isErr(await client.execute("INSERT INTO foo VALUES(2)"))).toBe(true)
+      expect(isErr(await settle(client.execute("INSERT INTO foo VALUES(2)")))).toBe(true)
 
       for (const call of fetchMock.mock.calls) {
         expect((call[0] as string).startsWith("https:")).toBe(true)
@@ -772,9 +772,9 @@ describe("Cluster Discovery", () => {
         logger
       })
 
-      expect(isOk(await client.execute("INSERT INTO foo VALUES(1)"))).toBe(true)
+      expect(isOk(await settle(client.execute("INSERT INTO foo VALUES(1)")))).toBe(true)
       await vi.runAllTimersAsync()
-      expect(isOk(await client.execute("INSERT INTO foo VALUES(2)"))).toBe(true)
+      expect(isOk(await settle(client.execute("INSERT INTO foo VALUES(2)")))).toBe(true)
 
       const urls = fetchMock.mock.calls.map((call) => call[0] as string)
       expect(urls[1]).toBe("http://localhost:4003/db/execute?blob_array=")

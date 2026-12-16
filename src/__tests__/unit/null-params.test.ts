@@ -4,6 +4,7 @@ import { RqliteClient } from "../../client"
 import { QueryError, type RqliteClientError } from "../../errors"
 import type { Result } from "../../result"
 import type { FetchFunction, SqlParam, Statement } from "../../types"
+import { settle } from "../settle"
 
 // qualithm/pm#5355: a value JSON would turn into null is refused, not bound as NULL.
 
@@ -29,8 +30,8 @@ type Single = (params: SqlParam[]) => Promise<Result<unknown, RqliteClientError>
 type Batch = (statements: Statement[]) => Promise<Result<unknown, RqliteClientError>>
 
 describe.each<[string, Single]>([
-  ["execute", async (params) => client.execute("UPDATE t SET a = ?, b = ?", params)],
-  ["query", async (params) => client.query("SELECT ?, ?", params)]
+  ["execute", async (params) => settle(client.execute("UPDATE t SET a = ?, b = ?", params))],
+  ["query", async (params) => settle(client.query("SELECT ?, ?", params))]
 ])("%s", (_name, call) => {
   it.each([NaN, Infinity, -Infinity])("refuses %s", async (value) => {
     expectRefused(await call([1, value]), "statement 0: parameter 1 is not a finite number")
@@ -38,9 +39,9 @@ describe.each<[string, Single]>([
 })
 
 describe.each<[string, Batch]>([
-  ["executeBatch", async (statements) => client.executeBatch(statements)],
-  ["queryBatch", async (statements) => client.queryBatch(statements)],
-  ["requestBatch", async (statements) => client.requestBatch(statements)]
+  ["executeBatch", async (statements) => settle(client.executeBatch(statements))],
+  ["queryBatch", async (statements) => settle(client.queryBatch(statements))],
+  ["requestBatch", async (statements) => settle(client.requestBatch(statements))]
 ])("%s", (_name, call) => {
   const sparse: unknown[] = ["SELECT ?, ?"]
   sparse[2] = 5

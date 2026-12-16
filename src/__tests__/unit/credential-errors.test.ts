@@ -4,6 +4,7 @@ import { RqliteClient } from "../../client"
 import { AuthenticationError, ConfigError, QueryError, type RqliteClientError } from "../../errors"
 import type { Result } from "../../result"
 import type { RqliteAuth, RqliteConfig, SqlParam } from "../../types"
+import { settle } from "../settle"
 
 // qualithm/pm#5332: a failure before or between requests (the credential provider, the body, the
 // host) is a typed error, never a raw rejection or a retried "connection" failure.
@@ -22,17 +23,17 @@ function createClient(config: Partial<RqliteConfig> = {}): RqliteClient {
 type Call = (client: RqliteClient) => Promise<Result<unknown, RqliteClientError>>
 
 const CALLS: [name: string, call: Call][] = [
-  ["get", async (client) => client.get("/status")],
-  ["post", async (client) => client.post("/db/query", [])],
-  ["execute", async (client) => client.execute("DELETE FROM t")],
-  ["executeBatch", async (client) => client.executeBatch(["DELETE FROM t"])],
-  ["query", async (client) => client.query("SELECT 1")],
-  ["queryBatch", async (client) => client.queryBatch(["SELECT 1"])],
-  ["requestBatch", async (client) => client.requestBatch(["SELECT 1"])],
-  ["status", async (client) => client.status()],
-  ["serverVersion", async (client) => client.serverVersion()],
-  ["ready", async (client) => client.ready()],
-  ["nodes", async (client) => client.nodes()]
+  ["get", async (client) => settle(client.get("/status"))],
+  ["post", async (client) => settle(client.post("/db/query", []))],
+  ["execute", async (client) => settle(client.execute("DELETE FROM t"))],
+  ["executeBatch", async (client) => settle(client.executeBatch(["DELETE FROM t"]))],
+  ["query", async (client) => settle(client.query("SELECT 1"))],
+  ["queryBatch", async (client) => settle(client.queryBatch(["SELECT 1"]))],
+  ["requestBatch", async (client) => settle(client.requestBatch(["SELECT 1"]))],
+  ["status", async (client) => settle(client.status())],
+  ["serverVersion", async (client) => settle(client.serverVersion())],
+  ["ready", async (client) => settle(client.ready())],
+  ["nodes", async (client) => settle(client.nodes())]
 ]
 
 const PROVIDERS: [name: string, provider: () => RqliteAuth | Promise<RqliteAuth>][] = [
@@ -58,15 +59,18 @@ afterEach(() => {
 })
 
 describe.each(CALLS)("%s with a failing authProvider", (_name, call) => {
-  it.each(PROVIDERS)("returns an AuthenticationError when it %s", async (_how, authProvider) => {
-    const fetchMock = vi.fn()
-    vi.stubGlobal("fetch", fetchMock)
+  it.each(PROVIDERS)(
+    "rejects with an AuthenticationError when it %s",
+    async (_how, authProvider) => {
+      const fetchMock = vi.fn()
+      vi.stubGlobal("fetch", fetchMock)
 
-    expectProviderFailure(await call(createClient({ authProvider })))
-    expect(fetchMock).not.toHaveBeenCalled()
-  })
+      expectProviderFailure(await call(createClient({ authProvider })))
+      expect(fetchMock).not.toHaveBeenCalled()
+    }
+  )
 
-  it("returns an AuthenticationError, unretried, when it fails after a 401", async () => {
+  it("rejects with an AuthenticationError, unretried, when it fails after a 401", async () => {
     const fetchMock = vi.fn(async () => Promise.resolve(new Response("", { status: 401 })))
     vi.stubGlobal("fetch", fetchMock)
     const authProvider = vi
@@ -96,19 +100,19 @@ describe("recovery and bad input", () => {
       .mockReturnValue({ username: "u", password: "p" })
     const client = createClient({ authProvider })
 
-    expectProviderFailure(await client.status())
-    expect((await client.status()).ok).toBe(true)
+    expectProviderFailure(await settle(client.status()))
+    expect((await settle(client.status())).ok).toBe(true)
   })
 
-  it("returns a QueryError and sends nothing for a body JSON can't carry", async () => {
+  it("rejects with a QueryError and sends nothing for a body JSON can't carry", async () => {
     const fetchMock = vi.fn()
     vi.stubGlobal("fetch", fetchMock)
     const circular: Record<string, unknown> = {}
     circular.self = circular
 
-    const result = await createClient().execute("INSERT INTO t VALUES(?)", [
-      circular as unknown as SqlParam
-    ])
+    const result = await settle(
+      createClient().execute("INSERT INTO t VALUES(?)", [circular as unknown as SqlParam])
+    )
 
     expect(result.ok).toBe(false)
     expect((result as { error: unknown }).error).toBeInstanceOf(QueryError)

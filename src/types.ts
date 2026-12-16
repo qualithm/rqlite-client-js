@@ -2,9 +2,7 @@
  * Core type definitions for the rqlite client.
  */
 
-import type { RqliteClientError } from "./errors.js"
 import type { SqlReal } from "./real.js"
-import type { Result } from "./result.js"
 
 // =============================================================================
 // Consistency & Freshness
@@ -357,7 +355,7 @@ export type ReadOptions = {
 export type ExecuteOptions = CallOptions & {
   /**
    * Wrap all statements in a transaction, so a failure applies none of them. Without it, rqlite
-   * applies every statement that succeeds, and a failure returns a `BatchError` listing each
+   * applies every statement that succeeds, and a failure throws a `BatchError` listing each
    * statement's outcome. Can't be combined with `queue`: rqlite ignores it on a queued write, so the
    * client refuses the pair with a `QueryError`.
    */
@@ -374,7 +372,7 @@ export type ExecuteOptions = CallOptions & {
   /**
    * With `queue`, block until the queue has flushed this write, without confirming that it
    * succeeded: a failed statement still returns success. Requires `queue`. The server gives up
-   * shortly before the request timeout, which returns a `QueryError` with `outcomeUnknown` set.
+   * shortly before the request timeout, which throws a `QueryError` with `outcomeUnknown` set.
    */
   wait?: boolean
 }
@@ -401,7 +399,7 @@ export type RequestBatchOptions = CallOptions &
   ReadOptions & {
     /**
      * Wrap all statements in a transaction, so a failure applies none of them. Without it, rqlite
-     * applies every statement that succeeds, and a failure returns a `BatchError` listing each
+     * applies every statement that succeeds, and a failure throws a `BatchError` listing each
      * statement's outcome.
      */
     transaction?: boolean
@@ -488,19 +486,37 @@ export type ReturnedRows = {
 // Pagination
 // =============================================================================
 
-/** Options for paginated queries. */
-export type PaginationOptions = {
+/** Options for pages that start after the last key of the page before. */
+export type KeysetPaginationOptions = {
+  /** Page by key: every page costs about the same, however far in. */
+  mode: "keyset"
+  /**
+   * The result column to order and page by, or several, most significant first. Together they must be
+   * unique and never NULL: put a unique tiebreaker last, as in `["created_at", "id"]`.
+   */
+  key: string | string[]
+  /** Number of rows per page: a whole number of 1 or more. */
+  pageSize: number
+}
+
+/** Options for pages counted from the start of the result. */
+export type OffsetPaginationOptions = {
+  /** Page by offset (the default): each page rescans every row before it. */
+  mode?: "offset"
   /** Number of rows per page: a whole number of 1 or more. */
   pageSize: number
   /** Starting row offset: a whole number of 0 or more (defaults to `0`). */
   offset?: number
 }
 
+/** Options for paginated queries. */
+export type PaginationOptions = KeysetPaginationOptions | OffsetPaginationOptions
+
 /** A single page of query results. */
 export type PageResult<T> = {
   /** The rows for this page. */
   rows: T
-  /** The offset of this page (0-based). */
+  /** The offset of this page (0-based): in keyset mode, how many rows came before it. */
   offset: number
   /** Whether more pages are available after this one. */
   hasMore: boolean
@@ -571,33 +587,20 @@ export type ExecuteMethod = {
     sql: string,
     params: SqlParam[] | undefined,
     options: QueuedExecuteOptions
-  ): Promise<Result<QueuedResult, RqliteClientError>>
-  (
-    sql: string,
-    params?: SqlParam[],
-    options?: AppliedExecuteOptions
-  ): Promise<Result<ExecuteResult, RqliteClientError>>
+  ): Promise<QueuedResult>
+  (sql: string, params?: SqlParam[], options?: AppliedExecuteOptions): Promise<ExecuteResult>
   (
     sql: string,
     params?: SqlParam[],
     options?: ExecuteOptions
-  ): Promise<Result<ExecuteResult | QueuedResult, RqliteClientError>>
+  ): Promise<ExecuteResult | QueuedResult>
 }
 
 /** `executeBatch`: one {@link QueuedResult} for a queued batch, else a result per statement. */
 export type ExecuteBatchMethod = {
-  (
-    statements: Statement[],
-    options: QueuedExecuteOptions
-  ): Promise<Result<QueuedResult, RqliteClientError>>
-  (
-    statements: Statement[],
-    options?: AppliedExecuteOptions
-  ): Promise<Result<ExecuteResult[], RqliteClientError>>
-  (
-    statements: Statement[],
-    options?: ExecuteOptions
-  ): Promise<Result<ExecuteResult[] | QueuedResult, RqliteClientError>>
+  (statements: Statement[], options: QueuedExecuteOptions): Promise<QueuedResult>
+  (statements: Statement[], options?: AppliedExecuteOptions): Promise<ExecuteResult[]>
+  (statements: Statement[], options?: ExecuteOptions): Promise<ExecuteResult[] | QueuedResult>
 }
 
 /**
@@ -615,7 +618,7 @@ export type RqliteClientLike = {
     params?: Record<string, string>,
     signal?: AbortSignal,
     options?: RawCallOptions
-  ) => Promise<Result<T, RqliteClientError>>
+  ) => Promise<T>
   /** Send a POST to a node path and parse the JSON response. Not retried once sent, by default. */
   post: <T>(
     path: string,
@@ -623,41 +626,31 @@ export type RqliteClientLike = {
     params?: Record<string, string>,
     signal?: AbortSignal,
     options?: RawCallOptions
-  ) => Promise<Result<T, RqliteClientError>>
+  ) => Promise<T>
   /** Execute one write statement. */
   execute: ExecuteMethod
   /** Execute a batch of write statements. */
   executeBatch: ExecuteBatchMethod
   /** Run one read statement. */
-  query: (
-    sql: string,
-    params?: SqlParam[],
-    options?: QueryOptions
-  ) => Promise<Result<QueryResult, RqliteClientError>>
+  query: (sql: string, params?: SqlParam[], options?: QueryOptions) => Promise<QueryResult>
   /** Run a batch of read statements. */
-  queryBatch: (
-    statements: Statement[],
-    options?: QueryOptions
-  ) => Promise<Result<QueryResult[], RqliteClientError>>
-  /** Page through a read with LIMIT and OFFSET; throws the error of a failed page. */
+  queryBatch: (statements: Statement[], options?: QueryOptions) => Promise<QueryResult[]>
+  /** Page through a read by key or by offset; throws the error of a failed page. */
   queryPaginated: (
     sql: string,
     params?: SqlParam[],
     options?: PaginationOptions & QueryOptions
   ) => AsyncGenerator<PageResult<QueryResult>, void, undefined>
   /** Run a mixed batch of reads and writes. */
-  requestBatch: (
-    statements: Statement[],
-    options?: RequestBatchOptions
-  ) => Promise<Result<RequestResult[], RqliteClientError>>
+  requestBatch: (statements: Statement[], options?: RequestBatchOptions) => Promise<RequestResult[]>
   /** Read the node's `/status`. */
-  status: () => Promise<Result<Record<string, unknown>, RqliteClientError>>
+  status: () => Promise<Record<string, unknown>>
   /** Read the node's rqlite version. */
-  serverVersion: () => Promise<Result<string | undefined, RqliteClientError>>
+  serverVersion: () => Promise<string | undefined>
   /** Check the configured node's `/readyz`, without failover. */
-  ready: (options?: ReadyOptions) => Promise<Result<ReadyResult, RqliteClientError>>
+  ready: (options?: ReadyOptions) => Promise<ReadyResult>
   /** Check whether the configured node is the leader, without failover. */
-  isLeader: (options?: CallOptions) => Promise<Result<boolean, RqliteClientError>>
+  isLeader: (options?: CallOptions) => Promise<boolean>
   /** List the cluster's nodes. */
-  nodes: (options?: NodesOptions) => Promise<Result<ClusterNode[], RqliteClientError>>
+  nodes: (options?: NodesOptions) => Promise<ClusterNode[]>
 }
