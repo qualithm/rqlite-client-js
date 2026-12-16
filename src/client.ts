@@ -74,7 +74,11 @@ type HttpCall = {
  * Turns a response into a call's result. A rejection means the transport failed while the body was
  * read, so it is retried like a failed `fetch`.
  */
-type Interpret<T> = (response: Response, url: string) => Promise<Result<T, ClientError>>
+type Interpret<T> = (
+  response: Response,
+  url: string,
+  writes: boolean
+) => Promise<Result<T, ClientError>>
 
 /**
  * Whether a failed attempt may be sent again: `transient` counts against `maxRetries`, and `leader`
@@ -292,7 +296,7 @@ export class RqliteClient implements RqliteClientLike {
       return result
     }
     if (result.value.length === 0) {
-      return err(new ConnectionError("empty execute response"))
+      return err(new ConnectionError("empty execute response", { outcomeUnknown: true }))
     }
     return ok(result.value[0])
   }
@@ -793,7 +797,7 @@ export class RqliteClient implements RqliteClientLike {
       { method: "GET", path: "/nodes", peers: [peer], maxRetries: 0, followRedirects: false },
       async (response, url) => {
         if (response.ok) {
-          return this.readJsonBody(response, url)
+          return this.readJsonBody(response, url, false)
         }
         await discard(response)
         return err(new ConnectionError("discovery failed", { url, status: response.status }))
@@ -912,17 +916,27 @@ export class RqliteClient implements RqliteClientLike {
    * The error for a request the client or its caller stopped, or undefined when neither did.
    * @param url the URL of the attempt
    * @param signal the caller's signal
+   * @param outcomeUnknown whether a write it stopped may have been applied
    * @returns a ConnectionError with reason `destroyed` or `aborted`
    */
-  private stopped(url: string, signal: AbortSignal | undefined): ConnectionError | undefined {
+  private stopped(
+    url: string,
+    signal: AbortSignal | undefined,
+    outcomeUnknown = false
+  ): ConnectionError | undefined {
     if (this._destroyed || this.clientController.signal.aborted) {
-      return new ConnectionError("client is destroyed", { url, reason: "destroyed" })
+      return new ConnectionError("client is destroyed", {
+        url,
+        reason: "destroyed",
+        outcomeUnknown
+      })
     }
     if (signal?.aborted === true) {
       return new ConnectionError("request aborted", {
         url,
         reason: "aborted",
-        cause: signal.reason
+        cause: signal.reason,
+        outcomeUnknown
       })
     }
     return undefined
@@ -1043,9 +1057,10 @@ export class RqliteClient implements RqliteClientLike {
   /** Interpret a response as JSON, or as the failure its status reports. */
   private readonly readJsonBody = async <T>(
     response: Response,
-    url: string
+    url: string,
+    writes: boolean
   ): Promise<Result<T, ClientError>> =>
-    handleResponse<T>(response, url, this.maxResponseBytes, this.parse)
+    handleResponse<T>(response, url, writes, this.maxResponseBytes, this.parse)
 
   /** Interpret a `/readyz` response: 200 is ready, 503 is not ready, and anything else failed. */
   private readonly readReadiness = async (
@@ -1053,7 +1068,7 @@ export class RqliteClient implements RqliteClientLike {
     url: string
   ): Promise<Result<Omit<ReadyResult, "url">, ClientError>> => {
     if (response.status !== 200 && response.status !== 503) {
-      return err(await statusError(response, url))
+      return err(await statusError(response, url, false))
     }
     await discard(response)
     return ok({ ready: response.status === 200 })
@@ -1199,23 +1214,24 @@ export class RqliteClient implements RqliteClientLike {
           : { kind: "done", result: refreshed }
       }
 
-      const result = await interpret(response, url)
+      const result = await interpret(response, url, !isIdempotent(call))
       const retry = result.ok ? "never" : retryAfterStatus(call, result.error)
       return result.ok || retry === "never"
         ? { kind: "done", result }
         : { kind: "failed", error: result.error, retry }
     } catch (error) {
-      const stopped = this.stopped(url, call.signal)
+      const outcomeUnknown = !isIdempotent(call) && !neverSent(error)
+      const stopped = this.stopped(url, call.signal, outcomeUnknown)
       if (stopped !== undefined) {
         return { kind: "failed", error: stopped, retry: "never" }
       }
       return {
         kind: "failed",
         // Only the attempt's own timer is left to have aborted it.
-        error: mapFetchError(error, url, controller.signal.aborted),
+        error: mapFetchError(error, url, controller.signal.aborted, outcomeUnknown),
         // A write that may have reached the server is never sent again: a timed-out write can
         // already be applied, and a second send applies it twice.
-        retry: isIdempotent(call) || neverSent(error) ? "transient" : "never"
+        retry: outcomeUnknown ? "never" : "transient"
       }
     } finally {
       clearTimeout(timeoutId)
@@ -1645,9 +1661,10 @@ function jitteredDelay(baseDelay: number, attempt: number): number {
  * for `ConnectionError.body`, except on an auth failure.
  * @param response the response
  * @param url the URL that answered
+ * @param writes whether the request may carry writes
  * @returns the error
  */
-async function statusError(response: Response, url: string): Promise<ClientError> {
+async function statusError(response: Response, url: string, writes: boolean): Promise<ClientError> {
   if (response.status === 401 || response.status === 403) {
     await discard(response)
     return new AuthenticationError(response.status === 401 ? "unauthorized" : "forbidden")
@@ -1664,8 +1681,20 @@ async function statusError(response: Response, url: string): Promise<ClientError
   return new ConnectionError(`rqlite returned HTTP ${String(response.status)}`, {
     url,
     body,
-    status: response.status
+    status: response.status,
+    outcomeUnknown: writes && !refused(response.status, body)
   })
+}
+
+/**
+ * Whether an HTTP error proves rqlite applied nothing: it had no leader, or refused the request
+ * itself. A 408 is a queued write still waiting for its flush.
+ * @param status the response's status
+ * @param body the start of its body
+ * @returns true when nothing was applied
+ */
+function refused(status: number, body: string | undefined): boolean {
+  return isNoLeader(status, body) || (status < 500 && status !== 408)
 }
 
 /**
@@ -1675,11 +1704,12 @@ async function statusError(response: Response, url: string): Promise<ClientError
 async function handleResponse<T>(
   response: Response,
   url: string,
+  writes: boolean,
   maxBytes: number,
   parse: JsonParser | undefined
 ): Promise<Result<T, ClientError>> {
   if (!response.ok) {
-    return err(await statusError(response, url))
+    return err(await statusError(response, url, writes))
   }
 
   const read = await readJson(response, maxBytes, parse)
@@ -1688,8 +1718,12 @@ async function handleResponse<T>(
   }
   return err(
     read.cause === undefined
-      ? new ConnectionError("response too large", { url })
-      : new ConnectionError("failed to parse response as JSON", { url, cause: read.cause })
+      ? new ConnectionError("response too large", { url, outcomeUnknown: writes })
+      : new ConnectionError("failed to parse response as JSON", {
+          url,
+          cause: read.cause,
+          outcomeUnknown: writes
+        })
   )
 }
 
@@ -1863,6 +1897,11 @@ const UNAVAILABLE_STATUSES = new Set([502, 503, 504])
 /** rqlite's whole 503 body while the cluster has no leader: it applied nothing. */
 const NO_LEADER = /^leader not found\s*$/
 
+/** Whether an HTTP error says the cluster has no leader. */
+function isNoLeader(status: number, body: string | undefined): boolean {
+  return status === 503 && NO_LEADER.test(body ?? "")
+}
+
 /**
  * Whether an HTTP error may be retried: no leader always, since nothing was applied, and any other
  * unavailable status only on a read.
@@ -1874,7 +1913,7 @@ function retryAfterStatus(call: HttpCall, error: ClientError): Retry {
   if (!ConnectionError.isError(error) || error.status === undefined) {
     return "never"
   }
-  if (error.status === 503 && NO_LEADER.test(error.body ?? "")) {
+  if (isNoLeader(error.status, error.body)) {
     return "leader"
   }
   return UNAVAILABLE_STATUSES.has(error.status) && isIdempotent(call) ? "transient" : "never"
@@ -1885,27 +1924,36 @@ function retryAfterStatus(call: HttpCall, error: ClientError): Retry {
  * @param error what the runtime threw
  * @param url the URL of the attempt
  * @param timedOut whether the attempt's timer had fired
+ * @param outcomeUnknown whether it was a write that may have been applied
  * @returns the error, with the runtime's as its `cause`
  */
-function mapFetchError(error: unknown, url: string, timedOut: boolean): ConnectionError {
+function mapFetchError(
+  error: unknown,
+  url: string,
+  timedOut: boolean,
+  outcomeUnknown: boolean
+): ConnectionError {
   if (timedOut || (error instanceof DOMException && error.name === "AbortError")) {
     return new ConnectionError("request timed out", {
       url,
       cause: error,
-      reason: "timeout"
+      reason: "timeout",
+      outcomeUnknown
     })
   }
 
   if (error instanceof TypeError) {
     return new ConnectionError("network error", {
       url,
-      cause: error
+      cause: error,
+      outcomeUnknown
     })
   }
 
   return new ConnectionError("unexpected fetch error", {
     url,
-    cause: error instanceof Error ? error : undefined
+    cause: error instanceof Error ? error : undefined,
+    outcomeUnknown
   })
 }
 
@@ -2328,11 +2376,12 @@ function resultItems<Item>(
   writes: boolean,
   transaction = false
 ): Result<Item[], ClientError> {
+  const unknown = { outcomeUnknown: writes }
   if (isRecord(raw) && typeof raw.error === "string") {
-    return err(new QueryError(raw.error, { outcomeUnknown: writes }))
+    return err(new QueryError(raw.error, unknown))
   }
   if (isRecord(raw) && raw.results === undefined) {
-    return err(new ConnectionError(`missing results in ${kind} response`))
+    return err(new ConnectionError(`missing results in ${kind} response`, unknown))
   }
   const items = isRecord(raw) ? raw.results : undefined
   const wellFormed =
@@ -2346,7 +2395,7 @@ function resultItems<Item>(
         (item.values === undefined || (item.values as unknown[]).every(Array.isArray))
     )
   if (!wellFormed) {
-    return err(new ConnectionError(`malformed ${kind} response`))
+    return err(new ConnectionError(`malformed ${kind} response`, unknown))
   }
   // A failed transaction stops at the failing statement, so its results end with that error.
   const last: unknown = items.at(-1)
@@ -2360,7 +2409,8 @@ function resultItems<Item>(
   if (expected !== undefined && items.length !== expected && !stoppedTransaction) {
     return err(
       new ConnectionError(
-        `${kind} response has ${String(items.length)} results for ${String(expected)} statements`
+        `${kind} response has ${String(items.length)} results for ${String(expected)} statements`,
+        unknown
       )
     )
   }

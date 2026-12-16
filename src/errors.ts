@@ -94,6 +94,14 @@ export class ConnectionError extends RqliteError {
    */
   readonly reason: ConnectionStopReason | undefined
 
+  /**
+   * Whether the request was a write that may have been applied: it timed out, its connection
+   * dropped, or its answer was an HTTP 5xx or couldn't be read. Check before sending it again.
+   * `false` means it's safe to resend: it never reached a server, rqlite had no leader or refused
+   * it, or the call only reads (`requestBatch` always counts as a write).
+   */
+  readonly outcomeUnknown: boolean
+
   constructor(
     message: string,
     options?: ErrorOptions & {
@@ -101,6 +109,7 @@ export class ConnectionError extends RqliteError {
       body?: string
       status?: number
       reason?: ConnectionStopReason
+      outcomeUnknown?: boolean
     }
   ) {
     super(message, options)
@@ -109,6 +118,7 @@ export class ConnectionError extends RqliteError {
     this.body = options?.body
     this.status = options?.status
     this.reason = options?.reason
+    this.outcomeUnknown = options?.outcomeUnknown ?? false
   }
 
   /** Type-narrowing check for ConnectionError: an instance, or an object with its tag. */
