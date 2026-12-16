@@ -75,7 +75,7 @@ export type RqliteConfig = {
    * `logger`.
    */
   hosts?: string[]
-  /** Use HTTPS instead of HTTP. */
+  /** Use HTTPS instead of HTTP. Defaults to `false`. */
   tls?: boolean
   /** Basic authentication credentials. */
   auth?: RqliteAuth
@@ -85,14 +85,18 @@ export type RqliteConfig = {
    * Takes precedence over `auth` when both are set.
    */
   authProvider?: RqliteAuthProvider
-  /** Default request timeout in milliseconds. Defaults to `10000`. */
+  /**
+   * Timeout of each attempt in milliseconds, unless the call gives its own. Defaults to `10000`. It
+   * doesn't bound the whole call, which may retry or follow redirects: see `retryBudgetMs`, or pass
+   * a `signal`.
+   */
   timeoutMs?: number
   /**
    * Largest response body the client reads, in bytes. A larger body fails the request with
    * `ConnectionError("response too large")` before it is buffered in full. Defaults to 64 MiB.
    */
   maxResponseBytes?: number
-  /** Default consistency level for queries. */
+  /** Default consistency level for reads. Unset, rqlite uses `weak`. */
   consistencyLevel?: ConsistencyLevel
   /** Default freshness options for stale reads, sent only when a read's level is `none`. */
   freshness?: FreshnessOptions
@@ -132,7 +136,7 @@ export type RqliteConfig = {
    * `retryBudgetMs` bounds them.
    */
   maxRetries?: number
-  /** Maximum number of leader redirect attempts. Defaults to `5`. */
+  /** Most leader redirects one call follows. They don't count as retries. Defaults to `5`. */
   maxRedirects?: number
   /**
    * Base delay in milliseconds for exponential backoff between retries, which grows to at most a
@@ -142,13 +146,14 @@ export type RqliteConfig = {
   /**
    * How long a call may spend on retries, in milliseconds, counted from its first failure. No retry
    * starts after it, and a retry's timeout is cut to what is left of it, so a call takes at most
-   * about `timeoutMs + retryBudgetMs`. Defaults to the call's `timeoutMs`, and at least `5000`.
+   * about `timeoutMs + retryBudgetMs`, plus a `timeoutMs` for each redirect it followed first.
+   * Defaults to the call's `timeoutMs`, and at least `5000`.
    */
   retryBudgetMs?: number
   /**
-   * Enable cluster discovery via the `/nodes` endpoint.
+   * Enable cluster discovery via the `/nodes` endpoint. Defaults to `true`.
    *
-   * When `true` (default), after a successful request the client refreshes its peer
+   * When on, after a successful request the client refreshes its peer
    * list by calling `/nodes` in the background, and again every `discoveryRefreshMs`. It asks
    * `host` or a `hosts` seed, never a leader-redirect target; after a failover with every seed
    * down, the answering peer's reply can only drop or reorder nodes already known. On
@@ -291,7 +296,7 @@ export type Statement =
 
 /** Options every call takes. */
 export type CallOptions = {
-  /** Request timeout in milliseconds (overrides the client's `timeoutMs`). */
+  /** Timeout of each attempt in milliseconds (overrides the client's `timeoutMs`). */
   timeoutMs?: number
   /** Abort signal to cancel the request. */
   signal?: AbortSignal
@@ -299,7 +304,7 @@ export type CallOptions = {
 
 /** Options for the raw `get` and `post` methods. */
 export type RawCallOptions = {
-  /** Request timeout in milliseconds (overrides the client's `timeoutMs`). */
+  /** Timeout of each attempt in milliseconds (overrides the client's `timeoutMs`). */
   timeoutMs?: number
   /**
    * Whether the request is safe to send again after it may have reached the server. Defaults to
