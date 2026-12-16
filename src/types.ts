@@ -343,12 +343,17 @@ export type ExecuteOptions = CallOptions & {
   /**
    * Wrap all statements in a transaction, so a failure applies none of them. Without it, rqlite
    * applies every statement that succeeds, and a failure returns a `BatchError` listing each
-   * statement's outcome.
+   * statement's outcome. Can't be combined with `queue`: rqlite ignores it on a queued write, so the
+   * client refuses the pair with a `QueryError`.
    */
   transaction?: boolean
   /**
    * Queue the write and return a {@link QueuedResult} once rqlite has accepted it, before it is
    * applied. A statement that then fails is only logged by the server.
+   *
+   * rqlite batches the statements of many queued writes together. Whether a batch is applied as one
+   * transaction depends on the server's `-write-queue-tx` flag alone, and never sets your statements
+   * apart from other callers'.
    */
   queue?: boolean
   /**

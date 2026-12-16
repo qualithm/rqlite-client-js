@@ -12,14 +12,12 @@ const QUEUED = { queued: true, sequenceNumber: "1653314298877648934" }
 
 let client: RqliteClient
 let body: string
+let fetchMock: ReturnType<typeof vi.fn<FetchFunction>>
 
 beforeEach(() => {
   body = '{"results":[],"sequence_number":1653314298877648934}'
-  client = new RqliteClient({
-    host: "localhost:4001",
-    clusterDiscovery: false,
-    fetch: vi.fn<FetchFunction>(async () => Promise.resolve(new Response(body)))
-  })
+  fetchMock = vi.fn<FetchFunction>(async () => Promise.resolve(new Response(body)))
+  client = new RqliteClient({ host: "localhost:4001", clusterDiscovery: false, fetch: fetchMock })
 })
 
 describe("queued writes", () => {
@@ -60,6 +58,21 @@ describe("queued writes", () => {
       })
     }
   )
+
+  it.each([true, false])("refuse transaction, sending nothing (wait: %s)", async (wait) => {
+    const options = { queue: true, transaction: true, wait } as const
+
+    for (const result of [
+      await client.execute(SQL, [], options),
+      await client.executeBatch([SQL, SQL], options)
+    ]) {
+      expect(!result.ok && result.error).toBeInstanceOf(QueryError)
+      expect(result).toMatchObject({
+        error: { message: "a queued write cannot be a transaction", outcomeUnknown: false }
+      })
+    }
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
 
   it("are typed by the queue option", () => {
     const options: ExecuteOptions = {}
