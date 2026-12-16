@@ -143,6 +143,11 @@ Behind a load balancer or Kubernetes Service, discovery sends failover to the no
 advertises, which may be in other regions: set `clusterDiscovery: false` to stay on the Service, or
 pass a `peerFilter`.
 
+A peer that times out or can't be reached is passed over for a cool-down (1 second, doubling with
+each failure in a row up to 30 seconds), so one hung node costs one timeout, not one per request.
+After it one request probes the peer, which takes its usual place again once it answers. When every
+peer is cooling down, requests still try them all.
+
 Seeds in `hosts` are tried on failover whether or not `clusterDiscovery` is on. With `tls: true`,
 every peer must be `https`: a seed written as `http://…` throws a `ConfigError` when the client is
 built, and a peer that `/nodes` advertises as `http://…` is skipped, so credentials and SQL never

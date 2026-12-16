@@ -65,6 +65,11 @@ export type RqliteConfig = {
    * used for failover whether or not `clusterDiscovery` is on; discovery adds the peers
    * `/nodes` reports ahead of them and keeps the seeds.
    *
+   * A peer that times out or can't be reached is passed over for a cool-down, one second at first
+   * and doubling with each failure in a row up to 30 seconds, so later requests start on the next
+   * peer instead of waiting on it again. Then one request probes it, and once it answers it takes its
+   * usual place, `host` first. With every peer cooling down, they are all still tried.
+   *
    * With `tls: true`, a seed with an explicit `http://` scheme throws a `ConfigError` at
    * construction, and a discovered peer advertising `http://` is skipped and reported to
    * `logger`.
