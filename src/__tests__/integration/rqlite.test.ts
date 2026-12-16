@@ -254,26 +254,24 @@ describe("rqlite integration", () => {
   })
 
   describe("queued writes", () => {
-    // Fails until qualithm/pm#5326: rqlite answers a queued write with an empty `results`.
-    it.fails("accepts a queued execute", async () => {
+    it("accepts a queued execute", async () => {
       const result = await client.execute(
         `INSERT INTO ${users}(name, email) VALUES(?, ?)`,
         ["Queued", "queued@example.com"],
         { queue: true }
       )
 
-      expect(isOk(result)).toBe(true)
+      expect(isOk(result) && result.value.sequenceNumber).toMatch(/^\d+$/)
     })
 
-    // Fails until qualithm/pm#5326, as above.
-    it.fails("accepts a queued execute that waits for the flush", async () => {
+    it("accepts a queued execute that waits for the flush", async () => {
       const result = await client.execute(
         `INSERT INTO ${users}(name, email) VALUES(?, ?)`,
         ["Waited", "waited@example.com"],
         { queue: true, wait: true }
       )
 
-      expect(isOk(result)).toBe(true)
+      expect(isOk(result) && result.value.sequenceNumber).toMatch(/^\d+$/)
     })
 
     it("applies a queued batch once the flush it waited for is done", async () => {
