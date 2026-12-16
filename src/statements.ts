@@ -43,7 +43,7 @@ function toWire(statement: Statement): unknown {
 }
 
 /** Whether a value is a {@link SqlStatement} object. */
-export function isSqlStatement(value: unknown): value is SqlStatement {
+function isSqlStatement(value: unknown): value is SqlStatement {
   return (
     typeof value === "object" &&
     value !== null &&

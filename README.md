@@ -266,8 +266,8 @@ if (!result.ok) {
 #### RETURNING
 
 A write with a `RETURNING` clause comes back with its rows on `rows`, and `rowsAffected` counts them
-(rqlite reports rows, not a count, for these). `executeBatch()` and `requestBatch()` do the same per
-statement.
+(rqlite reports rows, not a count, for these). `executeBatch()` does the same per statement. In a
+`requestBatch()` it comes back as a `type: "query"` result.
 
 ```ts
 const claim = await client.execute("UPDATE job SET owner = ? WHERE owner IS NULL RETURNING id", [
@@ -462,6 +462,10 @@ if (results.ok) {
   }
 }
 ```
+
+The type follows what rqlite answered, not the SQL: `"query"` for any statement that returned
+columns, such as a `SELECT`, a `WITH`, a `PRAGMA` or a write with `RETURNING`, and `"execute"`
+otherwise.
 
 ### Raw Requests
 

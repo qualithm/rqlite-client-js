@@ -335,8 +335,7 @@ describe("rqlite integration", () => {
   })
 
   describe("unified request rows", () => {
-    // Fails until qualithm/pm#5335: requestBatch types results by a SELECT prefix.
-    it.fails("returns the rows of a WITH statement", async () => {
+    it("returns the rows of a WITH statement", async () => {
       await insertUser("Wendy")
       const result = await client.requestBatch([
         [`WITH named AS (SELECT name FROM ${users}) SELECT name FROM named`]
@@ -351,8 +350,7 @@ describe("rqlite integration", () => {
       }
     })
 
-    // Fails until qualithm/pm#5335, as above.
-    it.fails("returns the rows of an INSERT ... RETURNING", async () => {
+    it("returns the rows of an INSERT ... RETURNING", async () => {
       const result = await client.requestBatch([
         [`INSERT INTO ${users}(name, email) VALUES(?, ?) RETURNING name`, "Ret", "ret@example.com"]
       ])
