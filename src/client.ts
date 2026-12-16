@@ -11,6 +11,7 @@ import {
   type RqliteClientError
 } from "./errors.js"
 import { IllFormedStringError, parseLosslessJson, stringifyJson } from "./json.js"
+import { PeerHealth } from "./peer-health.js"
 import { err, ok, type Result } from "./result.js"
 import type {
   CallOptions,
@@ -165,6 +166,7 @@ export class RqliteClient implements RqliteClientLike {
   private readonly parse: JsonParser | undefined
   /** Ordered list of known peer base URLs. The primary host is always first. */
   private peers: string[]
+  private readonly peerHealth = new PeerHealth()
   /** The configured host and seeds, in order; kept in the peer list through every discovery. */
   private readonly seeds: string[]
   /**
@@ -862,6 +864,7 @@ export class RqliteClient implements RqliteClientLike {
       }
     }
     this.peers = merged
+    this.peerHealth.keep(merged)
     if (trusted) {
       this.knownHosts = new Set([...merged, ...known].map(originOf))
     }
@@ -1107,8 +1110,8 @@ export class RqliteClient implements RqliteClientLike {
       return encoded
     }
 
-    // Try each peer in order, moving to the next after each failure.
-    const peers = call.peers ?? this.peers
+    // Try each peer in order, healthy ones first, moving to the next after each failure.
+    const peers = call.peers ?? this.peerHealth.order(this.peers)
     let peerIndex = 0
     let redirects = 0
     // A redirect target may point outside the peer list — track it separately.
@@ -1129,6 +1132,8 @@ export class RqliteClient implements RqliteClientLike {
         followRedirects: call.followRedirects ?? this.followRedirects,
         reauthed
       })
+
+      this.recordHealth(call, peer, redirectUrl, step)
 
       if (step.kind === "redirect") {
         if (++redirects > this.maxRedirects) {
@@ -1154,15 +1159,65 @@ export class RqliteClient implements RqliteClientLike {
         return step.result
       }
 
-      const delay = plan.next(step.retry)
-      if (delay === undefined) {
-        return err(step.error)
-      }
-      if (!(await sleep(delay, this.clientController.signal, call.signal))) {
-        return err(this.stopped(url, call.signal) ?? step.error)
+      const stop = await this.backOff(call, url, plan.next(step.retry), step.error)
+      if (stop !== undefined) {
+        return err(stop)
       }
       redirectUrl = undefined
       peerIndex = (peerIndex + 1) % peers.length
+    }
+  }
+
+  /**
+   * Wait before a call's next attempt.
+   * @param call the call
+   * @param url the URL of the failed attempt
+   * @param delayMs how long to wait, or undefined to give up
+   * @param error the attempt's failure
+   * @returns the error to give up with, or undefined to go on
+   */
+  private async backOff(
+    call: HttpCall,
+    url: string,
+    delayMs: number | undefined,
+    error: ClientError
+  ): Promise<ClientError | undefined> {
+    if (delayMs === undefined) {
+      return error
+    }
+    return (await sleep(delayMs, this.clientController.signal, call.signal))
+      ? undefined
+      : (this.stopped(url, call.signal) ?? error)
+  }
+
+  /**
+   * Record what an attempt says about the node it went to. Any answer, an HTTP error included, shows
+   * the node is up; a timeout or a failed connection shows it isn't; a cancelled attempt says
+   * nothing. A call that picks its own peers (a readiness check, discovery) doesn't count, since its
+   * timeout may be far shorter.
+   * @param call the call
+   * @param peer the peer the call is on
+   * @param redirectUrl where the attempt went instead, after a redirect
+   * @param step what the attempt led to
+   */
+  private recordHealth(
+    call: HttpCall,
+    peer: string,
+    redirectUrl: string | undefined,
+    step: AttemptStep<unknown>
+  ): void {
+    const node =
+      redirectUrl === undefined
+        ? peer
+        : this.peers.find((known) => originOf(known) === originOf(redirectUrl))
+    if (call.peers !== undefined || node === undefined) {
+      return
+    }
+    const error = step.kind === "failed" ? step.error : undefined
+    if (!ConnectionError.isError(error) || error.status !== undefined) {
+      this.peerHealth.answered(node)
+    } else if (error.reason === undefined || error.reason === "timeout") {
+      this.peerHealth.failed(node)
     }
   }
 
