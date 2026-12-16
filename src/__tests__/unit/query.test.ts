@@ -325,18 +325,19 @@ describe("RqliteClient query", () => {
       expect(url).toContain("freshness_strict=")
     })
 
-    it("sends associative query parameter", async () => {
+    it("has no associative option, whose rows the client can't read, and never sends it", async () => {
       const fetchMock = mockFetch({
         ok: true,
         status: 200,
-        data: { results: [{ columns: [], types: [], values: [], time: 0 }] }
+        data: { results: [{ columns: ["id"], types: ["integer"], values: [[1]] }] }
       })
       const client = createClient()
 
-      await client.query("SELECT 1", undefined, { associative: true })
+      // @ts-expect-error -- a plain JavaScript caller can still pass it
+      const result = await client.query("SELECT 1", undefined, { associative: true })
 
-      const url = fetchMock.mock.calls[0]?.[0] as string
-      expect(url).toContain("associative=")
+      expect(isOk(result) && result.value.values).toEqual([[1]])
+      expect(fetchMock.mock.calls[0]?.[0]).not.toContain("associative")
     })
 
     it("uses client default consistency level", async () => {
@@ -413,14 +414,12 @@ describe("RqliteClient query", () => {
 
       await client.queryBatch([["SELECT 1"], ["SELECT 2"]], {
         level: "none",
-        freshness: { freshness: "1s" },
-        associative: true
+        freshness: { freshness: "1s" }
       })
 
       const url = fetchMock.mock.calls[0]?.[0] as string
       expect(url).toContain("level=none")
       expect(url).toContain("freshness=1s")
-      expect(url).toContain("associative=")
     })
   })
 })

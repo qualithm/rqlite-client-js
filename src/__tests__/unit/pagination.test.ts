@@ -289,7 +289,7 @@ describe("RqliteClient queryPaginated", () => {
     expect(url).toContain("level=strong")
   })
 
-  it("forwards freshness, associative, timeout, and signal options to query", async () => {
+  it("forwards freshness, timeout, and signal options to query", async () => {
     const fetchMock = mockFetch({
       ok: true,
       status: 200,
@@ -312,7 +312,6 @@ describe("RqliteClient queryPaginated", () => {
       pageSize: 10,
       level: "none",
       freshness: { freshness: "2s" },
-      associative: true,
       timeoutMs: 5000,
       signal: controller.signal
     })) {
@@ -321,7 +320,6 @@ describe("RqliteClient queryPaginated", () => {
 
     const url = fetchMock.mock.calls[0][0] as string
     expect(url).toContain("freshness=2s")
-    expect(url).toContain("associative=")
   })
 
   it("handles partial last page", async () => {

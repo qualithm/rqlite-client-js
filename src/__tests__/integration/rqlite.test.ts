@@ -170,6 +170,25 @@ describe("rqlite integration", () => {
       expect(result).toMatchObject({ ok: true, value: [{ values: [[bytes, empty, "blob"]] }] })
     })
 
+    it("refuses a string rqlite would store as bytes, and writes nothing", async () => {
+      const result = await client.execute(`INSERT INTO ${users}(name) VALUES(?)`, ["x'6869'"])
+
+      expect(isErr(result)).toBe(true)
+      expect(await client.query(`SELECT COUNT(*) FROM ${users}`)).toMatchObject({
+        ok: true,
+        value: { values: [[0]] }
+      })
+    })
+
+    it("stores a hex string as the bytes it spells with allowHexBlobStrings", async () => {
+      const permissive = new RqliteClient({ host: getRqliteHost(), allowHexBlobStrings: true })
+      const inserted = await permissive.execute(`INSERT INTO ${users}(name) VALUES(?)`, ["x'6869'"])
+      expect(isOk(inserted)).toBe(true)
+
+      const result = await permissive.query(`SELECT name, typeof(name) FROM ${users}`)
+      expect(result).toMatchObject({ ok: true, value: { values: [["hi", "blob"]] } })
+    })
+
     it("round-trips an astral string unchanged", async () => {
       const name = "rocket 🚀 𝄞"
       await insertUser(name)
@@ -235,26 +254,24 @@ describe("rqlite integration", () => {
   })
 
   describe("queued writes", () => {
-    // Fails until qualithm/pm#5326: rqlite answers a queued write with an empty `results`.
-    it.fails("accepts a queued execute", async () => {
+    it("accepts a queued execute", async () => {
       const result = await client.execute(
         `INSERT INTO ${users}(name, email) VALUES(?, ?)`,
         ["Queued", "queued@example.com"],
         { queue: true }
       )
 
-      expect(isOk(result)).toBe(true)
+      expect(isOk(result) && result.value.sequenceNumber).toMatch(/^\d+$/)
     })
 
-    // Fails until qualithm/pm#5326, as above.
-    it.fails("accepts a queued execute that waits for the flush", async () => {
+    it("accepts a queued execute that waits for the flush", async () => {
       const result = await client.execute(
         `INSERT INTO ${users}(name, email) VALUES(?, ?)`,
         ["Waited", "waited@example.com"],
         { queue: true, wait: true }
       )
 
-      expect(isOk(result)).toBe(true)
+      expect(isOk(result) && result.value.sequenceNumber).toMatch(/^\d+$/)
     })
 
     it("applies a queued batch once the flush it waited for is done", async () => {
@@ -316,8 +333,7 @@ describe("rqlite integration", () => {
   })
 
   describe("unified request rows", () => {
-    // Fails until qualithm/pm#5335: requestBatch types results by a SELECT prefix.
-    it.fails("returns the rows of a WITH statement", async () => {
+    it("returns the rows of a WITH statement", async () => {
       await insertUser("Wendy")
       const result = await client.requestBatch([
         [`WITH named AS (SELECT name FROM ${users}) SELECT name FROM named`]
@@ -332,8 +348,7 @@ describe("rqlite integration", () => {
       }
     })
 
-    // Fails until qualithm/pm#5335, as above.
-    it.fails("returns the rows of an INSERT ... RETURNING", async () => {
+    it("returns the rows of an INSERT ... RETURNING", async () => {
       const result = await client.requestBatch([
         [`INSERT INTO ${users}(name, email) VALUES(?, ?) RETURNING name`, "Ret", "ret@example.com"]
       ])

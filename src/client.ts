@@ -13,8 +13,9 @@ import {
 import { IllFormedStringError, parseLosslessJson, stringifyJson } from "./json.js"
 import { PeerHealth } from "./peer-health.js"
 import { err, ok, type Result } from "./result.js"
-import { encodeStatements, isSqlStatement } from "./statements.js"
+import { encodeStatements } from "./statements.js"
 import type {
+  AppliedExecuteOptions,
   CallOptions,
   ClusterNode,
   ExecuteOptions,
@@ -25,6 +26,8 @@ import type {
   PaginationOptions,
   QueryOptions,
   QueryResult,
+  QueuedExecuteOptions,
+  QueuedResult,
   RawCallOptions,
   ReadOptions,
   ReadyOptions,
@@ -154,6 +157,7 @@ export class RqliteClient implements RqliteClientLike {
   private readonly maxResponseBytes: number
   private readonly defaults: CallDefaults
   private readonly peerFilter: RqliteConfig["peerFilter"]
+  private readonly allowHexBlobStrings: boolean
   private readonly followRedirects: boolean
   private readonly maxRetries: number
   private readonly maxRedirects: number
@@ -205,6 +209,7 @@ export class RqliteClient implements RqliteClientLike {
       timings: config.timings
     }
     this.peerFilter = config.peerFilter
+    this.allowHexBlobStrings = config.allowHexBlobStrings ?? false
     this.followRedirects = config.followRedirects ?? true
     this.maxRetries = config.maxRetries ?? DEFAULT_MAX_RETRIES
     this.maxRedirects = config.maxRedirects ?? DEFAULT_MAX_REDIRECTS
@@ -307,22 +312,38 @@ export class RqliteClient implements RqliteClientLike {
    *
    * // Parameterised statement
    * const result = await client.execute("INSERT INTO foo VALUES(?, ?)", [1, "bar"])
+   *
+   * // Queued: returns once rqlite has accepted the write, before it is applied
+   * const queued = await client.execute("INSERT INTO foo VALUES(?, ?)", [2, "baz"], { queue: true })
+   * if (queued.ok) console.log(queued.value.sequenceNumber)
    * ```
    */
   async execute(
     sql: string,
+    params: SqlParam[] | undefined,
+    options: QueuedExecuteOptions
+  ): Promise<Result<QueuedResult, RqliteClientError>>
+  async execute(
+    sql: string,
+    params?: SqlParam[],
+    options?: AppliedExecuteOptions
+  ): Promise<Result<ExecuteResult, RqliteClientError>>
+  async execute(
+    sql: string,
     params?: SqlParam[],
     options?: ExecuteOptions
-  ): Promise<Result<ExecuteResult, RqliteClientError>> {
+  ): Promise<Result<ExecuteResult | QueuedResult, RqliteClientError>>
+  async execute(
+    sql: string,
+    params?: SqlParam[],
+    options?: ExecuteOptions
+  ): Promise<Result<ExecuteResult | QueuedResult, RqliteClientError>> {
     const statement: Statement = params !== undefined ? [sql, ...params] : [sql]
     const result = await this.executeBatch([statement], options)
     if (!result.ok) {
       return result
     }
-    if (result.value.length === 0) {
-      return err(new ConnectionError("empty execute response", { outcomeUnknown: true }))
-    }
-    return ok(result.value[0])
+    return ok(Array.isArray(result.value) ? result.value[0] : result.value)
   }
 
   /**
@@ -338,43 +359,67 @@ export class RqliteClient implements RqliteClientLike {
    */
   async executeBatch(
     statements: Statement[],
+    options: QueuedExecuteOptions
+  ): Promise<Result<QueuedResult, RqliteClientError>>
+  async executeBatch(
+    statements: Statement[],
+    options?: AppliedExecuteOptions
+  ): Promise<Result<ExecuteResult[], RqliteClientError>>
+  async executeBatch(
+    statements: Statement[],
     options?: ExecuteOptions
-  ): Promise<Result<ExecuteResult[], RqliteClientError>> {
-    const waiting = options?.wait === true
-    if (waiting && options.queue !== true) {
+  ): Promise<Result<ExecuteResult[] | QueuedResult, RqliteClientError>>
+  async executeBatch(
+    statements: Statement[],
+    options?: ExecuteOptions
+  ): Promise<Result<ExecuteResult[] | QueuedResult, RqliteClientError>> {
+    const queued = options?.queue === true
+    if (options?.wait === true && !queued) {
       return err(new QueryError("wait requires queue"))
     }
-    const encoded = encodeStatements(statements)
+    const encoded = encodeStatements(statements, this.allowHexBlobStrings)
     if (!encoded.ok) {
       return encoded
     }
     const requestTimeout = options?.timeoutMs ?? this.defaultTimeout
-    const params = withFormat(buildExecuteParams(options, requestTimeout), this.defaults)
-    const result = await this.request<RqliteExecuteResponse>({
+    const call: HttpCall = {
       method: "POST",
       path: "/db/execute",
       body: encoded.value,
-      params,
+      params: withFormat(buildExecuteParams(options, requestTimeout), this.defaults),
       signal: options?.signal,
       timeoutMs: options?.timeoutMs,
       idempotent: false
-    })
-    if (!result.ok) {
-      if (waiting && ConnectionError.isError(result.error) && result.error.status === 408) {
-        return err(
+    }
+    if (queued) {
+      return this.enqueue(call)
+    }
+    const result = await this.request<RqliteExecuteResponse>(call)
+    return result.ok
+      ? parseExecuteResponse(result.value, statements.length, options?.transaction === true)
+      : result
+  }
+
+  /** Send a queued write, whose reply holds a sequence number and no results. */
+  private async enqueue(call: HttpCall): Promise<Result<QueuedResult, ClientError>> {
+    // The sequence number is a 64-bit integer, beyond what JSON.parse keeps exact.
+    const result = await this.send<unknown>(
+      { ...call, discovers: true },
+      async (response, url, writes) =>
+        handleResponse(response, url, writes, this.maxResponseBytes, parseLosslessJson)
+    )
+    if (result.ok) {
+      return parseQueuedResponse(result.value)
+    }
+    // Only a write that waits for its flush is answered 408.
+    return ConnectionError.isError(result.error) && result.error.status === 408
+      ? err(
           new QueryError("queued write did not flush before the timeout", {
             outcomeUnknown: true,
             cause: result.error
           })
         )
-      }
-      return result
-    }
-    return parseExecuteResponse(
-      result.value,
-      options?.queue === true ? undefined : statements.length,
-      options?.transaction === true
-    )
+      : result
   }
 
   /**
@@ -423,11 +468,11 @@ export class RqliteClient implements RqliteClientLike {
     statements: Statement[],
     options?: QueryOptions
   ): Promise<Result<QueryResult[], RqliteClientError>> {
-    const encoded = encodeStatements(statements)
+    const encoded = encodeStatements(statements, this.allowHexBlobStrings)
     if (!encoded.ok) {
       return encoded
     }
-    const queryParams = withFormat(buildQueryParams(options, this.defaults), this.defaults)
+    const queryParams = withFormat(readParams(options, this.defaults), this.defaults)
     const result = await this.request<RqliteQueryResponse>({
       method: "POST",
       path: "/db/query",
@@ -481,9 +526,6 @@ export class RqliteClient implements RqliteClientLike {
       if (options?.freshness !== undefined) {
         queryOptions.freshness = options.freshness
       }
-      if (options?.associative !== undefined) {
-        queryOptions.associative = options.associative
-      }
       if (options?.timeoutMs !== undefined) {
         queryOptions.timeoutMs = options.timeoutMs
       }
@@ -526,8 +568,9 @@ export class RqliteClient implements RqliteClientLike {
    * Execute mixed read/write SQL statements in a single HTTP call.
    *
    * Uses the rqlite `/db/request` endpoint which accepts both SELECT and
-   * write statements. Each result is tagged with `type: "query"` or
-   * `type: "execute"` based on the statement.
+   * write statements. Each result is tagged by what rqlite answered: `type: "query"` for a
+   * statement that returned columns, whatever its SQL (a `SELECT`, a CTE, a `PRAGMA`, a write with
+   * `RETURNING`), and `type: "execute"` for one that didn't.
    *
    * @example
    * ```ts
@@ -548,7 +591,7 @@ export class RqliteClient implements RqliteClientLike {
     statements: Statement[],
     options?: RequestBatchOptions
   ): Promise<Result<RequestResult[], RqliteClientError>> {
-    const encoded = encodeStatements(statements)
+    const encoded = encodeStatements(statements, this.allowHexBlobStrings)
     if (!encoded.ok) {
       return encoded
     }
@@ -566,7 +609,7 @@ export class RqliteClient implements RqliteClientLike {
     if (!result.ok) {
       return result
     }
-    return parseRequestResponse(result.value, statements, options?.transaction === true)
+    return parseRequestResponse(result.value, statements.length, options?.transaction === true)
   }
 
   /**
@@ -2210,13 +2253,13 @@ function serverTimeoutMs(requestTimeoutMs: number): number {
 /**
  * Parse the raw rqlite execute response into typed results.
  * @param raw the parsed JSON body
- * @param expected the number of statements sent, or undefined for a queued write, which rqlite
- * answers with no results
+ * @param expected the number of statements sent
+ * @param transaction whether they ran in a transaction
  * @returns the results, or the error rqlite or the response shape reported
  */
 function parseExecuteResponse(
   raw: unknown,
-  expected: number | undefined,
+  expected: number,
   transaction: boolean
 ): Result<ExecuteResult[], ClientError> {
   const items = resultItems<RqliteExecuteResultItem>(raw, "execute", expected, true, transaction)
@@ -2232,6 +2275,24 @@ function parseExecuteResponse(
     transaction,
     expected
   )
+}
+
+/**
+ * Parse rqlite's reply to a queued write.
+ * @param raw the body, parsed with 64-bit integers kept exact
+ * @returns the sequence number, or the error rqlite or the response shape reported
+ */
+function parseQueuedResponse(raw: unknown): Result<QueuedResult, ClientError> {
+  const body = isRecord(raw) ? raw : {}
+  if (typeof body.error === "string") {
+    return err(new QueryError(body.error, { outcomeUnknown: true }))
+  }
+  const sequenceNumber = body.sequence_number
+  return typeof sequenceNumber === "bigint" || typeof sequenceNumber === "number"
+    ? ok({ queued: true, sequenceNumber: String(sequenceNumber) })
+    : err(
+        new ConnectionError("missing sequence number in queued response", { outcomeUnknown: true })
+      )
 }
 
 /**
@@ -2288,18 +2349,6 @@ type RqliteQueryResultItem = RqliteItemError & {
   types?: string[]
   values?: SqlValue[][]
   time?: number
-}
-
-/** Build query parameters for query requests. */
-function buildQueryParams(
-  options: QueryOptions | undefined,
-  defaults: CallDefaults
-): Record<string, string> | undefined {
-  const params = readParams(options, defaults)
-  if (options?.associative === true) {
-    params.associative = ""
-  }
-  return Object.keys(params).length > 0 ? params : undefined
 }
 
 /**
@@ -2392,35 +2441,20 @@ function buildRequestParams(
   return Object.keys(params).length > 0 ? params : undefined
 }
 
-/** Extract the SQL string from a statement, or undefined when it has none. */
-function extractSql(statement: unknown): string | undefined {
-  if (typeof statement === "string") {
-    return statement
-  }
-  if (Array.isArray(statement)) {
-    return typeof statement[0] === "string" ? statement[0] : undefined
-  }
-  return isSqlStatement(statement) ? statement.sql : undefined
-}
-
-/** Check whether a SQL string is a read (SELECT) statement. */
-function isSelectStatement(sql: string): boolean {
-  return sql.trimStart().toUpperCase().startsWith("SELECT")
-}
-
-/** Parse the raw rqlite request response into typed results. */
+/**
+ * Parse the raw rqlite request response into typed results. The reply says which kind each is: only
+ * one with rows has `columns` or `types`.
+ * @param raw the parsed JSON body
+ * @param expected the number of statements sent
+ * @param transaction whether they ran in a transaction
+ * @returns the results, or the error rqlite or the response shape reported
+ */
 function parseRequestResponse(
   raw: unknown,
-  statements: Statement[],
+  expected: number,
   transaction: boolean
 ): Result<RequestResult[], ClientError> {
-  const items = resultItems<RqliteRequestResultItem>(
-    raw,
-    "request",
-    statements.length,
-    true,
-    transaction
-  )
+  const items = resultItems<RqliteRequestResultItem>(raw, "request", expected, true, transaction)
   if (!items.ok) {
     return items
   }
@@ -2431,8 +2465,7 @@ function parseRequestResponse(
       if (failure !== undefined) {
         return err(failure)
       }
-      const sql = extractSql(statements[i])
-      if (sql !== undefined && isSelectStatement(sql)) {
+      if (item.columns !== undefined || item.types !== undefined) {
         return ok({
           type: "query",
           columns: item.columns ?? [],
@@ -2444,7 +2477,7 @@ function parseRequestResponse(
       return ok({ type: "execute", ...executeResult(item) })
     }),
     transaction,
-    statements.length
+    expected
   )
 }
 
@@ -2467,14 +2500,14 @@ const arrayOrAbsent = (value: unknown): boolean => value === undefined || Array.
  * and `values` are arrays when present, and each `values` row an array.
  * @param raw the parsed JSON body
  * @param kind the endpoint, named in the error
- * @param expected the number of statements sent, or undefined to skip the count check
+ * @param expected the number of statements sent
  * @param writes whether the request may carry writes, so a failure leaves its outcome unknown
  * @returns the result items, or an error naming what was wrong
  */
 function resultItems<Item>(
   raw: unknown,
   kind: string,
-  expected: number | undefined,
+  expected: number,
   writes: boolean,
   transaction = false
 ): Result<Item[], ClientError> {
@@ -2503,12 +2536,11 @@ function resultItems<Item>(
   const last: unknown = items.at(-1)
   const stoppedTransaction =
     transaction &&
-    expected !== undefined &&
     items.length > 0 &&
     items.length < expected &&
     isRecord(last) &&
     (last.error !== undefined || (last.error_v2 !== undefined && last.error_v2 !== null))
-  if (expected !== undefined && items.length !== expected && !stoppedTransaction) {
+  if (items.length !== expected && !stoppedTransaction) {
     return err(
       new ConnectionError(
         `${kind} response has ${String(items.length)} results for ${String(expected)} statements`,

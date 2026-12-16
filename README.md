@@ -110,7 +110,8 @@ const client = createRqliteClient({
   fetch: customFetch, // custom fetch for mTLS (see examples/mtls.ts)
   logger: { warn: (event, fields) => log.warn(fields, event) }, // receives client log events
   bigints: false, // decode integers beyond 2^53 as bigint
-  timings: false // report each statement's server time as `time`
+  timings: false, // report each statement's server time as `time`
+  allowHexBlobStrings: false // send strings like x'cafe', which rqlite stores as bytes
 })
 ```
 
@@ -235,12 +236,20 @@ const batch = await client.executeBatch(
   { transaction: true }
 )
 
-// Queue mode — returns immediately, write applied asynchronously
-await client.execute("INSERT INTO foo(name) VALUES(?)", ["queued"], { queue: true })
+// Queue mode — returns once rqlite accepts the write, which it applies later
+const queued = await client.execute("INSERT INTO foo(name) VALUES(?)", ["queued"], { queue: true })
+if (queued.ok) {
+  console.log(queued.value.sequenceNumber) // "1653314298877648934"
+}
 
 // Wait mode — block until the queue flushes this write; success doesn't mean the write succeeded
 await client.execute("INSERT INTO foo(name) VALUES(?)", ["waited"], { queue: true, wait: true })
 ```
+
+A queued write returns `{ queued: true, sequenceNumber }`, one for a whole batch, and no row counts
+or IDs: rqlite hasn't run it yet, and only logs a statement that fails later. If a `wait` outlasts
+the server's limit, just under the request timeout, the write is still queued: the call returns a
+`QueryError` with `outcomeUnknown` set, so don't send it again blindly.
 
 #### Partial Batches
 
@@ -265,8 +274,8 @@ if (!result.ok) {
 #### RETURNING
 
 A write with a `RETURNING` clause comes back with its rows on `rows`, and `rowsAffected` counts them
-(rqlite reports rows, not a count, for these). `executeBatch()` and `requestBatch()` do the same per
-statement.
+(rqlite reports rows, not a count, for these). `executeBatch()` does the same per statement. In a
+`requestBatch()` it comes back as a `type: "query"` result.
 
 ```ts
 const claim = await client.execute("UPDATE job SET owner = ? WHERE owner IS NULL RETURNING id", [
@@ -327,6 +336,12 @@ A string parameter must be well-formed UTF-16. One holding a lone surrogate, suc
 emoji cut by `slice()`, returns a `QueryError` before any request is sent, since the server would
 store it as U+FFFD. Check a string with `isWellFormed()` or repair it with `toWellFormed()`.
 
+rqlite turns a string parameter shaped like a hex BLOB literal (`x'cafe'`, with any whitespace
+around it) into the bytes it spells, even for a TEXT column, and has no way to send it as text. The
+client returns a `QueryError` naming the parameter instead, so check for that when you bind text a
+user typed. Pass a `Uint8Array` to store bytes, or set `allowHexBlobStrings: true` on the client if
+you rely on the conversion.
+
 #### Dates
 
 A bound value has no date type. SQLite's date functions produce and compare UTC text in
@@ -352,7 +367,7 @@ if (result.ok) {
   console.log(result.value.values) // [[1, "bar"], [2, "baz"]]
 }
 
-// Parameterised query
+// Parameterised query (see Strings above for the one kind of text a parameter can't carry)
 const row = await client.query("SELECT * FROM foo WHERE id = ?", [1])
 
 // With consistency level
@@ -455,6 +470,10 @@ if (results.ok) {
   }
 }
 ```
+
+The type follows what rqlite answered, not the SQL: `"query"` for any statement that returned
+columns, such as a `SELECT`, a `WITH`, a `PRAGMA` or a write with `RETURNING`, and `"execute"`
+otherwise.
 
 ### Raw Requests
 
