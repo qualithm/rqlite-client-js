@@ -377,6 +377,9 @@ export class RqliteClient implements RqliteClientLike {
     if (options?.wait === true && !queued) {
       return err(new QueryError("wait requires queue"))
     }
+    if (queued && options.transaction === true) {
+      return err(new QueryError("a queued write cannot be a transaction"))
+    }
     const encoded = encodeStatements(statements, this.allowHexBlobStrings)
     if (!encoded.ok) {
       return encoded

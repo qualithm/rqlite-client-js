@@ -281,7 +281,7 @@ describe("RqliteClient execute", () => {
 
       const result = await client.executeBatch(
         [["INSERT INTO foo VALUES(1)"], ["INSERT INTO foo VALUES(2)"]],
-        { transaction: true, queue: true, wait: true }
+        { queue: true, wait: true }
       )
 
       expect(isOk(result)).toBe(true)
@@ -289,7 +289,6 @@ describe("RqliteClient execute", () => {
         expect(result.value).toEqual({ queued: true, sequenceNumber: "7" })
       }
       const url = fetchMock.mock.calls[0]?.[0] as string
-      expect(url).toContain("transaction=")
       expect(url).toContain("queue=")
       expect(url).toContain("wait=")
     })
