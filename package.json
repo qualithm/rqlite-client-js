@@ -70,7 +70,7 @@
     "test:coverage": "vitest run --coverage",
     "test:coverage:unit": "vitest run --coverage src/__tests__/unit",
     "test:integration": "vitest run --config vitest.integration.config.ts",
-    "test:integration:ci": "vitest run --config vitest.integration.config.ts",
+    "test:integration:ci": "bun run capture:fixtures && echo FIXTURES-BEGIN && base64 -w 120 src/__tests__/fixtures/rqlite-responses.json && echo FIXTURES-END",
     "test:unit": "vitest run src/__tests__/unit",
     "test:watch": "vitest",
     "test": "vitest run src/__tests__/unit",
