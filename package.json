@@ -99,7 +99,7 @@
   },
   "overrides": {
     "@babel/core": "7.29.6",
-    "vite": "8.1.6",
+    "vite": "8.1.7",
     "markdown-it": "14.3.3",
     "linkify-it": "5.0.2",
     "browserslist": "4.29.0",
