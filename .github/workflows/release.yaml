@@ -61,22 +61,31 @@ jobs:
           mkdir -p "$RUNNER_TEMP/package"
           npm pack --silent --pack-destination "$RUNNER_TEMP/package"
 
-      # Install that tarball into an empty project and import each entry point
-      # under Node, so a release that packs without a built file or with a
-      # broken export map fails here instead of on npm.
+      - name: Setup Deno
+        uses: denoland/setup-deno@667a34cdef165d8d2b2e98dde39547c9daac7282 # v2.0.4
+        with:
+          deno-version: v2.x
+
+      # Install that tarball into an empty project, then import each entry point
+      # by package name under each runtime, so a release that packs without a
+      # built file or with a broken export map fails here instead of on npm. An
+      # entry point may need an optional peer dependency, so install those too.
       - name: Smoke-test the packed tarball
         run: |
           set -euo pipefail
           tarball=$(find "$RUNNER_TEMP/package" -name '*.tgz' -print -quit)
           name=$(jq -r .name package.json)
+          mapfile -t peers < <(jq -r '(.peerDependencies // {}) as $peers
+            | (.peerDependenciesMeta // {}) | to_entries[]
+            | select(.value.optional) | "\(.key)@\($peers[.key])"' package.json)
           smoke="$RUNNER_TEMP/smoke"
           mkdir -p "$smoke"
           cd "$smoke"
           npm init -y >/dev/null
-          npm install --no-audit --no-fund "$tarball"
+          npm install --no-audit --no-fund "$tarball" "${peers[@]}"
           # shellcheck disable=SC2016 # the script is JavaScript, expanded by Node
           PACKAGE_NAME="$name" node --input-type=module -e '
-            import { readFileSync } from "node:fs"
+            import { readFileSync, writeFileSync } from "node:fs"
             const name = process.env.PACKAGE_NAME
             const manifest = JSON.parse(readFileSync(`node_modules/${name}/package.json`, "utf8"))
             const map = manifest.exports
@@ -89,19 +98,44 @@ jobs:
                 ? !target.endsWith(".d.ts") && !target.endsWith(".json")
                 : target !== null && typeof target === "object" &&
                   ["import", "node", "default", "require"].some((key) => runnable(target[key]))
-            let count = 0
-            for (const [key, target] of entries) {
-              if (key.includes("*") || !runnable(target)) continue
-              const specifier = key === "." ? name : `${name}/${key.slice(2)}`
-              await import(specifier)
-              count += 1
-              console.log(`imported ${specifier}`)
-            }
-            if (count === 0) {
+            const specifiers = entries
+              .filter(([key, target]) => !key.includes("*") && runnable(target))
+              .map(([key]) => JSON.stringify(key === "." ? name : `${name}/${key.slice(2)}`))
+            if (specifiers.length === 0) {
               console.error(`${name} has no importable entry point`)
               process.exit(1)
             }
+            const write = (file, line) => writeFileSync(file, specifiers.map(line).join(""))
+            write("smoke.mjs", (from) => `await import(${from})\nconsole.log("imported", ${from})\n`)
+            write("smoke.mts", (from, i) => `import * as entry${i} from ${from}\nvoid entry${i}\n`)
           '
+          node smoke.mjs
+          bun smoke.mjs
+          deno run --allow-all --node-modules-dir=manual smoke.mjs
+
+      # Read the same entry points as a TypeScript consumer does, so a missing
+      # or broken declaration file fails here too. Only the package's own files
+      # count: an error inside a dependency's types is not this release's.
+      - name: Type-check the packed tarball
+        run: |
+          set -euo pipefail
+          name=$(jq -r .name package.json)
+          modules="$PWD/node_modules"
+          cd "$RUNNER_TEMP/smoke"
+          for resolution in node16 bundler; do
+            module=$resolution
+            [ "$resolution" = node16 ] || module=esnext
+            status=0
+            "$modules/.bin/tsc" --noEmit --strict --target es2023 --lib es2023,dom \
+              --module "$module" --moduleResolution "$resolution" \
+              --typeRoots "$modules/@types" --types bun smoke.mts >types.txt || status=$?
+            # tsc exits 1 or 2 on type errors, and higher only when it can't run.
+            if [ "$status" -gt 2 ] || grep -E "^error |^(smoke\.mts|node_modules/$name/)" types.txt; then
+              echo "::error::$name does not type-check under $resolution resolution"
+              exit 1
+            fi
+            echo "type-checked under $resolution resolution"
+          done
 
       - name: Upload the package
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
