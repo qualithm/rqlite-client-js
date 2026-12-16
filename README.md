@@ -200,7 +200,9 @@ The resolved credential is cached and reused across requests. When the server an
 client discards it, calls the provider once more, and replays that request a single time — a second
 rejection surfaces as an `AuthenticationError` rather than looping. Concurrent refreshes collapse
 into one provider invocation, and `403` is never retried, since it means the credential is valid but
-unauthorized. `authProvider` takes precedence over `auth` when both are set.
+unauthorized. A provider that throws or rejects fails the call with
+`AuthenticationError("credential provider failed")`, carrying the provider's error as `cause`; the
+request isn't retried. `authProvider` takes precedence over `auth` when both are set.
 
 ### Execute (Writes)
 
