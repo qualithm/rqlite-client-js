@@ -384,13 +384,13 @@ export type RequestBatchOptions = CallOptions &
 
 /** A query result tagged with `type: "query"` for use in mixed request responses. */
 export type TaggedQueryResult = {
-  /** Discriminant — always `"query"` for SELECT results. */
+  /** Discriminant — always `"query"`, for any statement that returned columns. */
   type: "query"
 } & QueryResult
 
 /** An execute result tagged with `type: "execute"` for use in mixed request responses. */
 export type TaggedExecuteResult = {
-  /** Discriminant — always `"execute"` for write results. */
+  /** Discriminant — always `"execute"`, for a statement that returned no columns. */
   type: "execute"
 } & ExecuteResult
 

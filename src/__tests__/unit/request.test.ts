@@ -97,29 +97,29 @@ describe("RqliteClient requestBatch", () => {
       }
     })
 
-    it("detects SELECT statements as queries (case-insensitive)", async () => {
+    it.each([
+      "select 42 AS n",
+      "WITH x AS (SELECT 42 AS n) SELECT n FROM x",
+      "-- comment\nSELECT 42 AS n",
+      "PRAGMA table_info(foo)",
+      "EXPLAIN SELECT 1",
+      "VALUES (42)",
+      "INSERT INTO foo(n) VALUES(42) RETURNING n"
+    ])("returns the rows rqlite sent for %j as a query result", async (sql) => {
       mockFetch({
         ok: true,
         status: 200,
-        data: {
-          results: [
-            { columns: ["1"], types: [""], values: [[1]], time: 0.001 },
-            { columns: ["1"], types: [""], values: [[1]], time: 0.001 }
-          ]
-        }
+        data: { results: [{ columns: ["n"], types: ["integer"], values: [[42]] }] }
       })
-      const client = createClient()
 
-      const result = await client.requestBatch([["select 1"], ["  SELECT 1"]])
+      const result = await createClient().requestBatch([sql])
 
-      expect(isOk(result)).toBe(true)
-      if (result.ok) {
-        expect(result.value[0]?.type).toBe("query")
-        expect(result.value[1]?.type).toBe("query")
-      }
+      expect(isOk(result) && result.value).toEqual([
+        { type: "query", columns: ["n"], types: ["integer"], values: [[42]], time: undefined }
+      ])
     })
 
-    it("detects non-SELECT statements as execute", async () => {
+    it("returns a reply without columns as an execute result", async () => {
       mockFetch({
         ok: true,
         status: 200,
@@ -253,7 +253,7 @@ describe("RqliteClient requestBatch", () => {
       mockFetch({
         ok: true,
         status: 200,
-        data: { results: [{}] }
+        data: { results: [{ columns: ["id"] }] }
       })
       const client = createClient()
 
@@ -264,7 +264,7 @@ describe("RqliteClient requestBatch", () => {
         const r = result.value[0]
         expect(r.type).toBe("query")
         if (r.type === "query") {
-          expect(r.columns).toEqual([])
+          expect(r.columns).toEqual(["id"])
           expect(r.types).toEqual([])
           expect(r.values).toEqual([])
           expect(r.time).toBeUndefined()

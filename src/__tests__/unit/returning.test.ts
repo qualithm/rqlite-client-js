@@ -59,7 +59,7 @@ describe("RETURNING", () => {
     ])
   })
 
-  it("returns the rows of a non-SELECT statement in requestBatch()", async () => {
+  it("returns the rows of a write in requestBatch() as a query result", async () => {
     respond({ results: [RETURNED, { columns: ["x"], types: ["integer"], values: [[1]] }] })
 
     const result = await createClient().requestBatch([
@@ -68,13 +68,7 @@ describe("RETURNING", () => {
     ])
 
     expect(result.ok && result.value).toEqual([
-      {
-        type: "execute",
-        lastInsertId: 0,
-        rowsAffected: 2,
-        time: undefined,
-        rows: { columns: ["id"], types: ["integer"], values: [[9], [10]] }
-      },
+      { type: "query", columns: ["id"], types: ["integer"], values: [[9], [10]], time: undefined },
       { type: "query", columns: ["x"], types: ["integer"], values: [[1]], time: undefined }
     ])
   })
