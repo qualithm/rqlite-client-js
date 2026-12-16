@@ -40,6 +40,7 @@ export type {
   PaginationOptions,
   QueryOptions,
   QueryResult,
+  RawCallOptions,
   ReadOptions,
   ReadyOptions,
   ReadyResult,
