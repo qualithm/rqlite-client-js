@@ -39,9 +39,14 @@ async function main(): Promise<void> {
   const ready = await client.ready({ timeoutMs: 1000 })
   if (ready.ok) {
     console.log(`  ${ready.value.url} ready: ${String(ready.value.ready)}`)
-    console.log(`  Is leader: ${String(ready.value.isLeader)}`)
   } else {
     console.log(`  Health check failed: ${ready.error.message}`)
+  }
+
+  // Check if the configured host is the leader
+  const leader = await client.isLeader({ timeoutMs: 1000 })
+  if (leader.ok) {
+    console.log(`  Is leader: ${String(leader.value)}`)
   }
 
   // Check readiness without requiring a leader (useful during elections)

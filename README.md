@@ -439,8 +439,12 @@ if (results.ok) {
 // Readiness of the configured host alone: no failover, no retry, no redirect
 const ready = await client.ready()
 if (ready.ok && ready.value.ready) {
-  console.log(ready.value.url, "is ready, leader:", ready.value.isLeader)
+  console.log(ready.value.url, "is ready")
 }
+
+// Whether the configured host is the leader, read from its Raft state the same way
+const leader = await client.isLeader()
+if (leader.ok) console.log(leader.value)
 
 // Check readiness without requiring a leader (useful during elections)
 await client.ready({ noleader: true })
