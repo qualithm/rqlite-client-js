@@ -346,7 +346,10 @@ export type ExecuteOptions = CallOptions & {
    * statement's outcome.
    */
   transaction?: boolean
-  /** Queue the write on the leader (returns immediately). */
+  /**
+   * Queue the write and return a {@link QueuedResult} once rqlite has accepted it, before it is
+   * applied. A statement that then fails is only logged by the server.
+   */
   queue?: boolean
   /**
    * With `queue`, block until the queue has flushed this write, without confirming that it
@@ -355,6 +358,12 @@ export type ExecuteOptions = CallOptions & {
    */
   wait?: boolean
 }
+
+/** Options for a write that is queued, which returns a {@link QueuedResult}. */
+export type QueuedExecuteOptions = ExecuteOptions & { queue: true }
+
+/** Options for a write that is applied before the call returns. */
+export type AppliedExecuteOptions = ExecuteOptions & { queue?: false }
 
 // =============================================================================
 // Query Options
@@ -435,6 +444,14 @@ export type ExecuteResult = {
   time?: number
   /** The rows a `RETURNING` clause produced; `undefined` for a statement without one. */
   rows?: ReturnedRows
+}
+
+/** Result of a queued write: rqlite accepted it and will apply it, or fail it, later. */
+export type QueuedResult = {
+  /** Discriminant: an {@link ExecuteResult} has no `queued`. */
+  queued: true
+  /** The sequence number rqlite gave the write, a 64-bit integer as a string so it stays exact. */
+  sequenceNumber: string
 }
 
 /** Rows a write returned through `RETURNING`. */
@@ -528,6 +545,41 @@ export type NodesOptions = CallOptions & {
   probeTimeoutMs?: number
 }
 
+/** `execute`: a queued write returns a {@link QueuedResult}, any other an {@link ExecuteResult}. */
+export type ExecuteMethod = {
+  (
+    sql: string,
+    params: SqlParam[] | undefined,
+    options: QueuedExecuteOptions
+  ): Promise<Result<QueuedResult, RqliteClientError>>
+  (
+    sql: string,
+    params?: SqlParam[],
+    options?: AppliedExecuteOptions
+  ): Promise<Result<ExecuteResult, RqliteClientError>>
+  (
+    sql: string,
+    params?: SqlParam[],
+    options?: ExecuteOptions
+  ): Promise<Result<ExecuteResult | QueuedResult, RqliteClientError>>
+}
+
+/** `executeBatch`: one {@link QueuedResult} for a queued batch, else a result per statement. */
+export type ExecuteBatchMethod = {
+  (
+    statements: Statement[],
+    options: QueuedExecuteOptions
+  ): Promise<Result<QueuedResult, RqliteClientError>>
+  (
+    statements: Statement[],
+    options?: AppliedExecuteOptions
+  ): Promise<Result<ExecuteResult[], RqliteClientError>>
+  (
+    statements: Statement[],
+    options?: ExecuteOptions
+  ): Promise<Result<ExecuteResult[] | QueuedResult, RqliteClientError>>
+}
+
 /**
  * Every public member of `RqliteClient`. Type a dependency with it to accept the real client or
  * the mock from `@qualithm/rqlite-client/testing`.
@@ -553,16 +605,9 @@ export type RqliteClientLike = {
     options?: RawCallOptions
   ) => Promise<Result<T, RqliteClientError>>
   /** Execute one write statement. */
-  execute: (
-    sql: string,
-    params?: SqlParam[],
-    options?: ExecuteOptions
-  ) => Promise<Result<ExecuteResult, RqliteClientError>>
+  execute: ExecuteMethod
   /** Execute a batch of write statements. */
-  executeBatch: (
-    statements: Statement[],
-    options?: ExecuteOptions
-  ) => Promise<Result<ExecuteResult[], RqliteClientError>>
+  executeBatch: ExecuteBatchMethod
   /** Run one read statement. */
   query: (
     sql: string,

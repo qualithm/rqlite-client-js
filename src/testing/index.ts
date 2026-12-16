@@ -23,8 +23,12 @@ import type { RqliteClientError } from "../errors.js"
 import { ok, type Result } from "../result.js"
 import type {
   ClusterNode,
+  ExecuteBatchMethod,
+  ExecuteMethod,
+  ExecuteOptions,
   ExecuteResult,
   QueryResult,
+  QueuedResult,
   RawCallOptions,
   ReadyResult,
   RequestResult,
@@ -41,8 +45,8 @@ import type {
 export type MockResults = {
   get: Result<unknown, RqliteClientError>
   post: Result<unknown, RqliteClientError>
-  execute: Result<ExecuteResult, RqliteClientError>
-  executeBatch: Result<ExecuteResult[], RqliteClientError>
+  execute: Result<ExecuteResult | QueuedResult, RqliteClientError>
+  executeBatch: Result<ExecuteResult[] | QueuedResult, RqliteClientError>
   query: Result<QueryResult, RqliteClientError>
   queryBatch: Result<QueryResult[], RqliteClientError>
   queryPaginated: Result<QueryResult, RqliteClientError>
@@ -105,7 +109,7 @@ export type MockRqliteClient = {
   clear: () => void
   /** Script a method: the responder decides each call's result. Replaces any earlier one. */
   on: <M extends MockMethod>(method: M, responder: MockResponder<M>) => void
-  /** Set the result returned by `execute()`. */
+  /** Set the result returned by `execute()`, except for a queued write. */
   setExecuteResult: (result: ExecuteResult) => void
   /** Set the result returned by `query()`. */
   setQueryResult: (result: QueryResult) => void
@@ -144,10 +148,15 @@ export function createMockClient(): MockRqliteClient {
   const results: { [M in MockMethod]: MockResponder<M> } = {
     get: () => ok({}),
     post: () => ok({}),
-    execute: () => ok(testFixtures.executeResult),
+    execute: applied(testFixtures.executeResult),
     // As in the real client, the batch and paginated reads fall back to what `execute` and `query`
     // are set or scripted to return.
-    executeBatch: async (call, n) => perStatement(call, await single("execute", call, n)),
+    executeBatch: async (call, n) => {
+      const result = await single("execute", call, n)
+      return result.ok && "queued" in result.value
+        ? ok(result.value)
+        : perStatement(call, result as Result<ExecuteResult, RqliteClientError>)
+    },
     query: () => ok(testFixtures.queryResult),
     queryBatch: async (call, n) => perStatement(call, await single("query", call, n)),
     queryPaginated: async (call, n) => single("query", call, n),
@@ -226,12 +235,10 @@ export function createMockClient(): MockRqliteClient {
         Result<T, RqliteClientError>
       >
     },
-    async execute(sql, params, options) {
-      return respond("execute", { sql, params, options })
-    },
-    async executeBatch(statements, options) {
-      return respond("executeBatch", { statements, options })
-    },
+    execute: (async (sql: string, params?: SqlParam[], options?: ExecuteOptions) =>
+      respond("execute", { sql, params, options })) as ExecuteMethod,
+    executeBatch: (async (statements: Statement[], options?: ExecuteOptions) =>
+      respond("executeBatch", { statements, options })) as ExecuteBatchMethod,
     async query(sql, params, options) {
       return respond("query", { sql, params, options })
     },
@@ -287,7 +294,8 @@ export function createMockClient(): MockRqliteClient {
       responders.set(method, responder)
     },
     setExecuteResult(result: ExecuteResult) {
-      fixed("execute", result)
+      responders.delete("execute")
+      results.execute = applied(structuredClone(result))
     },
     setQueryResult(result: QueryResult) {
       fixed("query", result)
@@ -338,6 +346,14 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   }
   const proto: unknown = Object.getPrototypeOf(value)
   return proto === Object.prototype || proto === null
+}
+
+/** Answer a queued write as queued, and any other with `result`. */
+function applied(result: ExecuteResult): MockResponder<"execute"> {
+  return (call) =>
+    (call.options as ExecuteOptions | undefined)?.queue === true
+      ? ok({ queued: true, sequenceNumber: "1" })
+      : ok(result)
 }
 
 /** One copy of a single statement's result per statement in a batch call. */

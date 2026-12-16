@@ -106,7 +106,7 @@ describe("a results count different from the statements sent", () => {
 
     const result = await createClient().executeBatch(TWO, { queue: true })
 
-    expect(result).toEqual({ ok: true, value: [] })
+    expect(result).toEqual({ ok: true, value: { queued: true, sequenceNumber: "7" } })
   })
 })
 
