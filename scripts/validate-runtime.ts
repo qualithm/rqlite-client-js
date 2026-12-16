@@ -20,10 +20,6 @@ function getTestCode(importPath: string): string {
 import {
   RqliteClient,
   createRqliteClient,
-  ok,
-  err,
-  isOk,
-  isErr,
   RqliteError,
   ConnectionError,
   QueryError,
@@ -46,23 +42,11 @@ function assert(condition, label) {
 // Check exports exist
 assert(typeof RqliteClient === "function", "RqliteClient is a function");
 assert(typeof createRqliteClient === "function", "createRqliteClient is a function");
-assert(typeof ok === "function", "ok is a function");
-assert(typeof err === "function", "err is a function");
-assert(typeof isOk === "function", "isOk is a function");
-assert(typeof isErr === "function", "isErr is a function");
 assert(typeof RqliteError === "function", "RqliteError is a function");
 assert(typeof ConnectionError === "function", "ConnectionError is a function");
 assert(typeof QueryError === "function", "QueryError is a function");
 assert(typeof AuthenticationError === "function", "AuthenticationError is a function");
 assert(typeof ConfigError === "function", "ConfigError is a function");
-
-// Test Result helpers
-const okResult = ok(42);
-assert(isOk(okResult) === true, "isOk returns true for ok result");
-assert(okResult.value === 42, "ok result contains value");
-
-const errResult = err(new Error("test"));
-assert(isErr(errResult) === true, "isErr returns true for err result");
 
 // Test client construction
 try {
@@ -71,6 +55,16 @@ try {
 } catch (error) {
   failed++;
   console.error("FAIL: RqliteClient constructor threw:", error);
+}
+
+// Test that a failed call throws a typed error
+try {
+  const client = new RqliteClient({ host: "localhost:4001" });
+  client.destroy();
+  await client.query("SELECT 1");
+  assert(false, "a call on a destroyed client throws");
+} catch (error) {
+  assert(ConnectionError.isError(error), "a failed call throws a ConnectionError");
 }
 
 // Test factory function

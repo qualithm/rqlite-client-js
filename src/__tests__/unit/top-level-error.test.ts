@@ -4,6 +4,7 @@ import { RqliteClient } from "../../client"
 import { ConnectionError, QueryError } from "../../errors"
 import type { Result } from "../../result"
 import type { Statement } from "../../types"
+import { settle } from "../settle"
 
 // rqlite answers most failures of a whole request with HTTP 200, an empty `results` and a
 // top-level `error` (qualithm/pm#4774).
@@ -42,11 +43,11 @@ describe("a top-level error in a 200 response", () => {
   })
 
   const calls: [string, (client: RqliteClient) => Promise<Result<unknown, Error>>, boolean][] = [
-    ["executeBatch", async (c) => c.executeBatch(TWO), true],
-    ["queryBatch", async (c) => c.queryBatch(TWO), false],
-    ["requestBatch", async (c) => c.requestBatch(TWO), true],
-    ["execute", async (c) => c.execute("INSERT INTO foo VALUES(1)"), true],
-    ["query", async (c) => c.query("SELECT * FROM foo"), false]
+    ["executeBatch", async (c) => settle(c.executeBatch(TWO)), true],
+    ["queryBatch", async (c) => settle(c.queryBatch(TWO)), false],
+    ["requestBatch", async (c) => settle(c.requestBatch(TWO)), true],
+    ["execute", async (c) => settle(c.execute("INSERT INTO foo VALUES(1)")), true],
+    ["query", async (c) => settle(c.query("SELECT * FROM foo")), false]
   ]
 
   for (const [name, call, writes] of calls) {
@@ -71,7 +72,7 @@ describe("a top-level error in a 200 response", () => {
   it("wins over a missing results field", async () => {
     respond({ error: "stale read" })
 
-    const error = errorOf(await createClient().queryBatch(TWO))
+    const error = errorOf(await settle(createClient().queryBatch(TWO)))
 
     expect(QueryError.isError(error)).toBe(true)
     expect(error.message).toBe("stale read")
@@ -85,9 +86,9 @@ describe("a results count different from the statements sent", () => {
 
   const one = { last_insert_id: 1, rows_affected: 1 }
   const calls: [string, (client: RqliteClient) => Promise<Result<unknown, Error>>][] = [
-    ["executeBatch", async (c) => c.executeBatch(TWO)],
-    ["queryBatch", async (c) => c.queryBatch(TWO)],
-    ["requestBatch", async (c) => c.requestBatch(TWO)]
+    ["executeBatch", async (c) => settle(c.executeBatch(TWO))],
+    ["queryBatch", async (c) => settle(c.queryBatch(TWO))],
+    ["requestBatch", async (c) => settle(c.requestBatch(TWO))]
   ]
 
   for (const [name, call] of calls) {
@@ -104,7 +105,7 @@ describe("a results count different from the statements sent", () => {
   it("is allowed for a queued write, which rqlite answers with no results", async () => {
     respond({ results: [], sequence_number: 7 })
 
-    const result = await createClient().executeBatch(TWO, { queue: true })
+    const result = await settle(createClient().executeBatch(TWO, { queue: true }))
 
     expect(result).toEqual({ ok: true, value: { queued: true, sequenceNumber: "7" } })
   })

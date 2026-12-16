@@ -4,6 +4,7 @@ import { RqliteClient } from "../../client"
 import type { RqliteClientError } from "../../errors"
 import type { Result } from "../../result"
 import type { RqliteAuth } from "../../types"
+import { settle } from "../settle"
 
 // qualithm/pm#5352: a 401 for a credential a sibling already replaced reuses the new one.
 
@@ -12,8 +13,8 @@ const basic = (password: string): string => `Basic ${btoa(`u:${password}`)}`
 type Call = (client: RqliteClient) => Promise<Result<unknown, RqliteClientError>>
 
 const CALLS: [name: string, call: Call][] = [
-  ["query()", async (client) => client.query("SELECT 1")],
-  ["ready()", async (client) => client.ready()]
+  ["query()", async (client) => settle(client.query("SELECT 1"))],
+  ["ready()", async (client) => settle(client.ready())]
 ]
 
 type Sent = {
@@ -106,7 +107,7 @@ describe.each(CALLS)("stale 401 on %s", (_name, call) => {
     const provider = rotating()
     const client = createClient(provider)
 
-    const failing = client.query("SELECT 1")
+    const failing = settle(client.query("SELECT 1"))
     await sentCount(sent, 1)
     const sibling = call(client)
     await sentCount(sent, 2)

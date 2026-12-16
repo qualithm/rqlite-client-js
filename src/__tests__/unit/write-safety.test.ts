@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { RqliteClient } from "../../client"
 import { ConnectionError, type RqliteClientError } from "../../errors"
 import type { Result } from "../../result"
+import { settle } from "../settle"
 
 // qualithm/pm#5337: no public way to send a write resends it once it may have been applied.
 
@@ -31,19 +32,19 @@ type Call = (client: RqliteClient) => Promise<Result<unknown, RqliteClientError>
 
 const SQL = "INSERT INTO t VALUES(1)"
 const WRITES: [name: string, call: Call][] = [
-  ["execute", async (client) => client.execute(SQL)],
-  ["executeBatch", async (client) => client.executeBatch([SQL])],
-  ["requestBatch", async (client) => client.requestBatch([SQL])],
-  ["post to /db/execute", async (client) => client.post("/db/execute", [SQL])],
-  ["post to /db/request", async (client) => client.post("/db/request", [SQL])]
+  ["execute", async (client) => settle(client.execute(SQL))],
+  ["executeBatch", async (client) => settle(client.executeBatch([SQL]))],
+  ["requestBatch", async (client) => settle(client.requestBatch([SQL]))],
+  ["post to /db/execute", async (client) => settle(client.post("/db/execute", [SQL]))],
+  ["post to /db/request", async (client) => settle(client.post("/db/request", [SQL]))]
 ]
 
 const RESENDABLE: [name: string, call: Call][] = [
-  ["get", async (client) => client.get("/status")],
+  ["get", async (client) => settle(client.get("/status"))],
   [
     "post with idempotent: true",
     async (client) =>
-      client.post("/db/query", ["SELECT 1"], undefined, undefined, { idempotent: true })
+      settle(client.post("/db/query", ["SELECT 1"], undefined, undefined, { idempotent: true }))
   ]
 ]
 
@@ -88,8 +89,14 @@ describe.each(RESENDABLE)("%s", (_name, call) => {
 
 describe("raw call timeout", () => {
   it.each<[string, Call]>([
-    ["get", async (client) => client.get("/status", undefined, undefined, { timeoutMs: 10 })],
-    ["post", async (client) => client.post("/x", {}, undefined, undefined, { timeoutMs: 10 })]
+    [
+      "get",
+      async (client) => settle(client.get("/status", undefined, undefined, { timeoutMs: 10 }))
+    ],
+    [
+      "post",
+      async (client) => settle(client.post("/x", {}, undefined, undefined, { timeoutMs: 10 }))
+    ]
   ])("bounds a %s attempt", async (_name, call) => {
     vi.stubGlobal("fetch", vi.fn(hang))
     const client = new RqliteClient({ host: "localhost:4001", maxRetries: 0, timeoutMs: 60_000 })

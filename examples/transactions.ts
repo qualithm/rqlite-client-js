@@ -32,25 +32,19 @@ async function main(): Promise<void> {
   // Transfer funds atomically using a transaction
   console.log("--- Atomic transfer ---")
   const amount = 200
-  const transfer = await client.executeBatch(
+  await client.executeBatch(
     [
       ["UPDATE accounts SET balance = balance - ? WHERE id = ?", amount, 1],
       ["UPDATE accounts SET balance = balance + ? WHERE id = ?", amount, 2]
     ],
     { transaction: true }
   )
-  if (!transfer.ok) {
-    console.error("transfer failed:", transfer.error.message)
-    return
-  }
   console.log(`  Transferred $${String(amount)} from Alice to Bob`)
 
   // Verify balances
   const balances = await client.query("SELECT name, balance FROM accounts ORDER BY id")
-  if (balances.ok) {
-    for (const row of balances.value.values) {
-      console.log(`  ${String(row[0])}: $${String(row[1])}`)
-    }
+  for (const row of balances.values) {
+    console.log(`  ${String(row[0])}: $${String(row[1])}`)
   }
 
   // Mixed request with transaction — writes and reads in one atomic call
@@ -63,12 +57,10 @@ async function main(): Promise<void> {
     ],
     { transaction: true }
   )
-  if (mixed.ok) {
-    for (const r of mixed.value) {
-      if (r.type === "query") {
-        for (const row of r.values) {
-          console.log(`  ${String(row[0])}: $${String(row[1])}`)
-        }
+  for (const r of mixed) {
+    if (r.type === "query") {
+      for (const row of r.values) {
+        console.log(`  ${String(row[0])}: $${String(row[1])}`)
       }
     }
   }

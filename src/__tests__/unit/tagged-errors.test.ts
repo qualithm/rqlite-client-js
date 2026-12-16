@@ -12,6 +12,7 @@ import {
 } from "../../errors"
 import type { Result } from "../../result"
 import type { Statement } from "../../types"
+import { settle } from "../settle"
 
 // qualithm/pm#4886: errors are matched by tag too, so a second copy of the package still narrows.
 
@@ -78,12 +79,8 @@ describe("RqliteClientError", () => {
     expect(describe(new AuthenticationError("x"))).toBe("auth")
   })
 
-  it("is what public methods return", () => {
-    type ErrorOf<M extends (...args: never[]) => Promise<Result<unknown, unknown>>> =
-      Awaited<ReturnType<M>> extends Result<unknown, infer E> ? E : never
-    expectTypeOf<ErrorOf<RqliteClient["query"]>>().toEqualTypeOf<RqliteClientError>()
-    expectTypeOf<ErrorOf<RqliteClient["executeBatch"]>>().toEqualTypeOf<RqliteClientError>()
-    expectTypeOf<ErrorOf<RqliteClient["status"]>>().toEqualTypeOf<RqliteClientError>()
+  it("has a tag every RqliteError tag covers", () => {
+    expectTypeOf<RqliteClientError["tag"]>().toExtend<RqliteErrorTag>()
     expectTypeOf<RqliteError["tag"]>().toEqualTypeOf<RqliteErrorTag>()
   })
 })
@@ -113,9 +110,9 @@ describe("statementIndex", () => {
   const statements: Statement[] = [["INSERT INTO a VALUES(1)"], ["SELECT * FROM t"]]
 
   const calls: [string, (c: RqliteClient) => Promise<Result<unknown, RqliteClientError>>][] = [
-    ["executeBatch", async (c) => c.executeBatch(statements)],
-    ["queryBatch", async (c) => c.queryBatch(statements)],
-    ["requestBatch", async (c) => c.requestBatch(statements)]
+    ["executeBatch", async (c) => settle(c.executeBatch(statements))],
+    ["queryBatch", async (c) => settle(c.queryBatch(statements))],
+    ["requestBatch", async (c) => settle(c.requestBatch(statements))]
   ]
 
   for (const [name, call] of calls) {

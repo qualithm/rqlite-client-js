@@ -3,6 +3,7 @@ import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest"
 import { RqliteClient } from "../../client"
 import { toRows, toRowsPaginated } from "../../result"
 import type { SqlStatement, Statement } from "../../types"
+import { settle } from "../settle"
 
 // qualithm/pm#4902: batch statements are typed, SqlStatement objects are sent the way rqlite
 // reads them, and toRows takes a row type.
@@ -49,7 +50,7 @@ describe("Statement", () => {
       "UPDATE t SET x = 1"
     ]
 
-    const result = await client().executeBatch(statements)
+    const result = await settle(client().executeBatch(statements))
 
     expect(result.ok).toBe(true)
     const init = fetchMock.mock.calls[0][1] as RequestInit
@@ -64,7 +65,7 @@ describe("Statement", () => {
   it("tags a SqlStatement SELECT as a query in requestBatch", async () => {
     respond([{ columns: ["x"], types: ["integer"], values: [[1]] }])
 
-    const result = await client().requestBatch([{ sql: "SELECT 1" }])
+    const result = await settle(client().requestBatch([{ sql: "SELECT 1" }]))
 
     expect(result.ok && result.value[0].type).toBe("query")
   })

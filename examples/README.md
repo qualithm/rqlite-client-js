@@ -39,7 +39,7 @@ bun run examples/basic-usage.ts
 | [transactions.ts](transactions.ts)             | Atomic multi-statement transactions                                 |
 | [authentication.ts](authentication.ts)         | Basic auth credentials and TLS                                      |
 | [cluster-failover.ts](cluster-failover.ts)     | Multi-host seeds, cluster discovery, leader redirect, health checks |
-| [error-handling.ts](error-handling.ts)         | Result-based error handling and type narrowing                      |
+| [error-handling.ts](error-handling.ts)         | Typed errors: narrowing, retry safety, exhaustive                   |
 | [pagination.ts](pagination.ts)                 | Paginated queries and toRows result conversion                      |
 | [consistency-levels.ts](consistency-levels.ts) | Read consistency and freshness options                              |
 | [client-lifecycle.ts](client-lifecycle.ts)     | Abort signals, destroy, and server version                          |

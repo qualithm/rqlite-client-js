@@ -3,7 +3,7 @@
  *
  * All errors extend {@link RqliteError}. Each class's static `isError()` matches an instance or
  * any object carrying its `tag`, so it still works when two copies of this package are
- * installed and `instanceof` would fail. Client methods return a {@link RqliteClientError},
+ * installed and `instanceof` would fail. Client methods throw a {@link RqliteClientError},
  * whose `tag` narrows in a `switch`.
  *
  * @example
@@ -16,8 +16,6 @@
  * }
  * ```
  */
-
-import type { Result } from "./result.js"
 
 const RQLITE_ERROR_TAG = "RqliteError" as const
 const CONNECTION_ERROR_TAG = "ConnectionError" as const
@@ -127,7 +125,7 @@ export class ConnectionError extends RqliteError {
   }
 }
 
-/** Error returned by rqlite for a query or execute operation. */
+/** Error rqlite reported for a query or execute operation. */
 export class QueryError extends RqliteError {
   /** Discriminant tag — always `"QueryError"`. */
   override readonly tag = QUERY_ERROR_TAG
@@ -181,6 +179,11 @@ export class QueryError extends RqliteError {
   }
 }
 
+/** What one statement of a failed batch led to: its result, or its error. */
+export type StatementOutcome =
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly error: QueryError }
+
 /**
  * A batch in which at least one statement failed. Without a transaction, rqlite still applies the
  * other statements, so check `results` before retrying: resending the whole batch applies the
@@ -195,7 +198,7 @@ export class BatchError extends QueryError {
    * every statement is an error: the failing one's own, "rolled back" before it and "not run"
    * after it.
    */
-  readonly results: Result<unknown, QueryError>[]
+  readonly results: StatementOutcome[]
 
   /** Whether the batch ran in a transaction, in which case rqlite applied none of it. */
   readonly transaction: boolean
@@ -203,7 +206,7 @@ export class BatchError extends QueryError {
   constructor(
     first: QueryError,
     failedIndex: number,
-    results: Result<unknown, QueryError>[],
+    results: StatementOutcome[],
     transaction: boolean
   ) {
     super(first.message, {
@@ -275,5 +278,5 @@ export class DuplicateColumnError extends RqliteError {
   }
 }
 
-/** Every error a client method returns. Narrow it with `switch (error.tag)`. */
+/** Every error a client method throws. Narrow it with `switch (error.tag)`. */
 export type RqliteClientError = ConnectionError | AuthenticationError | QueryError

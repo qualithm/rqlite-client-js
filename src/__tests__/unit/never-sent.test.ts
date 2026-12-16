@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net"
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest"
 
 import { RqliteClient } from "../../client"
+import { settle } from "../settle"
 
 // qualithm/pm#4888: a write fails over only when the runtime's real fetch error proves it was never
 // sent. These tests use the real fetch and sockets, so they check each runtime's own error shape
@@ -64,7 +65,7 @@ describe("a write whose first host is down", () => {
   it("fails over to a seed when the first host refuses the connection", async () => {
     const before = writes
 
-    const result = await client(closedHost).execute("INSERT INTO t VALUES(1)")
+    const result = await settle(client(closedHost).execute("INSERT INTO t VALUES(1)"))
 
     expect(result.ok).toBe(true)
     expect(writes).toBe(before + 1)
@@ -73,7 +74,9 @@ describe("a write whose first host is down", () => {
   it("fails over to a seed when the first host doesn't resolve", async () => {
     const before = writes
 
-    const result = await client("no-such-host.invalid:4001").execute("INSERT INTO t VALUES(1)")
+    const result = await settle(
+      client("no-such-host.invalid:4001").execute("INSERT INTO t VALUES(1)")
+    )
 
     expect(result.ok).toBe(true)
     expect(writes).toBe(before + 1)
@@ -109,7 +112,7 @@ describe("Deno's connect error shape", () => {
       .mockResolvedValueOnce(ok)
     vi.stubGlobal("fetch", fetchMock)
 
-    const result = await client("a:4001").execute("INSERT INTO t VALUES(1)")
+    const result = await settle(client("a:4001").execute("INSERT INTO t VALUES(1)"))
 
     expect(result.ok).toBe(true)
     expect(fetchMock).toHaveBeenCalledTimes(2)
@@ -122,7 +125,7 @@ describe("Deno's connect error shape", () => {
       .mockResolvedValueOnce(ok)
     vi.stubGlobal("fetch", fetchMock)
 
-    const result = await client("a:4001").execute("INSERT INTO t VALUES(1)")
+    const result = await settle(client("a:4001").execute("INSERT INTO t VALUES(1)"))
 
     expect(result.ok).toBe(false)
     expect(fetchMock).toHaveBeenCalledTimes(1)

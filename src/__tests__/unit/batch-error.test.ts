@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { RqliteClient } from "../../client"
 import { BatchError, QueryError } from "../../errors"
 import { err, ok } from "../../result"
+import { settle } from "../settle"
 
 // qualithm/pm#5324: without a transaction rqlite applies the statements around a failed one, so
 // the error reports every statement's outcome.
@@ -41,7 +42,7 @@ describe("batch errors", () => {
     respond(MIXED)
 
     const error = batchError(
-      await createClient().executeBatch(["INSERT 1", "INSERT 2", "INSERT 3"])
+      await settle(createClient().executeBatch(["INSERT 1", "INSERT 2", "INSERT 3"]))
     )
 
     expect(error.failedIndex).toBe(1)
@@ -65,7 +66,9 @@ describe("batch errors", () => {
     })
 
     const error = batchError(
-      await createClient().requestBatch(["SELECT 1 AS x", "SELECT * FROM missing", "INSERT 3"])
+      await settle(
+        createClient().requestBatch(["SELECT 1 AS x", "SELECT * FROM missing", "INSERT 3"])
+      )
     )
 
     expect(error.failedIndex).toBe(1)
@@ -83,7 +86,9 @@ describe("batch errors", () => {
       ]
     })
 
-    const error = batchError(await createClient().queryBatch(["SELECT * FROM a", "SELECT 2 AS x"]))
+    const error = batchError(
+      await settle(createClient().queryBatch(["SELECT * FROM a", "SELECT 2 AS x"]))
+    )
 
     expect(error.failedIndex).toBe(0)
     expect(error.results.map((outcome) => outcome.ok)).toEqual([false, true])
@@ -96,7 +101,9 @@ describe("batch errors", () => {
     })
 
     const error = batchError(
-      await createClient().executeBatch(["INSERT 1", "INSERT 2", "INSERT 3"], { transaction: true })
+      await settle(
+        createClient().executeBatch(["INSERT 1", "INSERT 2", "INSERT 3"], { transaction: true })
+      )
     )
 
     expect(error.transaction).toBe(true)
@@ -113,9 +120,11 @@ describe("batch errors", () => {
     respond({ results: [{ error: "no such table: missing" }] })
 
     const error = batchError(
-      await createClient().requestBatch(["INSERT INTO missing VALUES(1)", "SELECT 1"], {
-        transaction: true
-      })
+      await settle(
+        createClient().requestBatch(["INSERT INTO missing VALUES(1)", "SELECT 1"], {
+          transaction: true
+        })
+      )
     )
 
     expect(error.failedIndex).toBe(0)
@@ -126,9 +135,11 @@ describe("batch errors", () => {
   it("still rejects a short response that doesn't end in an error", async () => {
     respond({ results: [{ last_insert_id: 1, rows_affected: 1 }] })
 
-    const result = await createClient().executeBatch(["INSERT 1", "INSERT 2"], {
-      transaction: true
-    })
+    const result = await settle(
+      createClient().executeBatch(["INSERT 1", "INSERT 2"], {
+        transaction: true
+      })
+    )
 
     expect(!result.ok && result.error.message).toBe(
       "execute response has 1 results for 2 statements"
@@ -138,7 +149,7 @@ describe("batch errors", () => {
   it("is still a QueryError to existing callers", async () => {
     respond(MIXED)
 
-    const result = await createClient().executeBatch(["INSERT 1", "INSERT 2", "INSERT 3"])
+    const result = await settle(createClient().executeBatch(["INSERT 1", "INSERT 2", "INSERT 3"]))
 
     expect(!result.ok && QueryError.isError(result.error)).toBe(true)
     expect(!result.ok && result.error.tag).toBe("QueryError")
@@ -157,7 +168,7 @@ describe("batch errors", () => {
       ]
     })
 
-    const result = await createClient().execute("INSERT INTO t VALUES(1)")
+    const result = await settle(createClient().execute("INSERT INTO t VALUES(1)"))
 
     const error = batchError(result)
     expect(error.isConstraintViolation()).toBe(true)

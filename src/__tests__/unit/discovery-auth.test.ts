@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { RqliteClient } from "../../client"
+import { settle } from "../settle"
 
 // qualithm/pm#4924: discovery resolves credentials through the auth provider and re-authenticates
 // on a 401, like any other request.
@@ -65,12 +66,12 @@ describe("discovery authentication", () => {
       clusterDiscovery: true
     })
 
-    const first = client.query("SELECT 1")
+    const first = settle(client.query("SELECT 1"))
     await vi.waitFor(() => {
       expect(calls).toHaveLength(1)
     })
     // The sibling's 401 starts a refresh that hasn't resolved yet.
-    const sibling = client.query("SELECT 1")
+    const sibling = settle(client.query("SELECT 1"))
     await vi.waitFor(() => {
       expect(provider).toHaveBeenCalledTimes(2)
     })
@@ -114,7 +115,7 @@ describe("discovery authentication", () => {
       clusterDiscovery: true
     })
 
-    expect((await client.query("SELECT 1")).ok).toBe(true)
+    expect((await settle(client.query("SELECT 1"))).ok).toBe(true)
 
     await vi.waitFor(() => {
       expect(peersOf(client)).toEqual(["http://localhost:4001", "http://localhost:4003"])
@@ -146,7 +147,7 @@ describe("discovery authentication", () => {
       clusterDiscovery: true
     })
 
-    expect((await client.query("SELECT 1")).ok).toBe(true)
+    expect((await settle(client.query("SELECT 1"))).ok).toBe(true)
 
     await vi.waitFor(() => {
       expect(calls.filter((call) => call.path === "/nodes")).toHaveLength(2)

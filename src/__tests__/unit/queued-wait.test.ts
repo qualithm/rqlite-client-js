@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { RqliteClient } from "../../client"
 import { ConnectionError, QueryError } from "../../errors"
+import { settle } from "../settle"
 
 // qualithm/pm#4925: `wait` only waits for a queue flush, needs `queue`, and gives up before the
 // client does.
@@ -32,9 +33,11 @@ describe("queued wait", () => {
   it("rejects wait without queue and sends nothing", async () => {
     const fetchMock = stub(queued)
 
-    const result = await createClient().execute("INSERT INTO t VALUES(1)", undefined, {
-      wait: true
-    })
+    const result = await settle(
+      createClient().execute("INSERT INTO t VALUES(1)", undefined, {
+        wait: true
+      })
+    )
 
     expect(!result.ok && result.error).toBeInstanceOf(QueryError)
     expect(!result.ok && result.error.message).toBe("wait requires queue")
@@ -51,11 +54,13 @@ describe("queued wait", () => {
     async (clientTimeout, callTimeout, want) => {
       const fetchMock = stub(queued)
 
-      const result = await createClient(clientTimeout).executeBatch(["INSERT INTO t VALUES(1)"], {
-        queue: true,
-        wait: true,
-        timeoutMs: callTimeout
-      })
+      const result = await settle(
+        createClient(clientTimeout).executeBatch(["INSERT INTO t VALUES(1)"], {
+          queue: true,
+          wait: true,
+          timeoutMs: callTimeout
+        })
+      )
 
       expect(result.ok).toBe(true)
       const url = new URL(String(fetchMock.mock.calls[0]?.[0]))
@@ -68,7 +73,7 @@ describe("queued wait", () => {
   it("sends no timeout for a queued write that doesn't wait", async () => {
     const fetchMock = stub(queued)
 
-    await createClient().execute("INSERT INTO t VALUES(1)", [], { queue: true })
+    await settle(createClient().execute("INSERT INTO t VALUES(1)", [], { queue: true }))
 
     expect(new URL(String(fetchMock.mock.calls[0]?.[0])).searchParams.has("timeout")).toBe(false)
   })
@@ -76,10 +81,12 @@ describe("queued wait", () => {
   it("maps a 408 from a queued wait to an outcome-unknown QueryError, sent once", async () => {
     const fetchMock = stub(() => new Response("timeout", { status: 408 }))
 
-    const result = await createClient().execute("INSERT INTO t VALUES(1)", [], {
-      queue: true,
-      wait: true
-    })
+    const result = await settle(
+      createClient().execute("INSERT INTO t VALUES(1)", [], {
+        queue: true,
+        wait: true
+      })
+    )
 
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(result.ok).toBe(false)
@@ -94,7 +101,7 @@ describe("queued wait", () => {
   it("leaves a 408 without wait as a ConnectionError carrying the status", async () => {
     stub(() => new Response("timeout", { status: 408 }))
 
-    const result = await createClient().execute("INSERT INTO t VALUES(1)")
+    const result = await settle(createClient().execute("INSERT INTO t VALUES(1)"))
 
     expect(!result.ok && ConnectionError.isError(result.error) && result.error.status).toBe(408)
   })

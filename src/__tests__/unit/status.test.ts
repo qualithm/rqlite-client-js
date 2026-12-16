@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { RqliteClient } from "../../client"
 import { AuthenticationError, ConnectionError } from "../../errors"
-import { isErr, isOk } from "../../result"
+import { isErr, isOk, settle } from "../settle"
 
 // =============================================================================
 // Helpers
@@ -58,7 +58,7 @@ describe("Cluster Status", () => {
       mockFetch({ ok: true, status: 200, data: statusData })
       const client = new RqliteClient({ host: "localhost:4001" })
 
-      const result = await client.status()
+      const result = await settle(client.status())
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -70,7 +70,7 @@ describe("Cluster Status", () => {
       const fetchMock = mockFetch({ ok: true, status: 200, data: {} })
       const client = new RqliteClient({ host: "localhost:4001" })
 
-      await client.status()
+      await settle(client.status())
 
       expect(fetchMock).toHaveBeenCalledWith(
         "http://localhost:4001/status",
@@ -78,11 +78,11 @@ describe("Cluster Status", () => {
       )
     })
 
-    it("returns AuthenticationError on 401", async () => {
+    it("rejects with AuthenticationError on 401", async () => {
       mockFetch({ ok: false, status: 401 })
       const client = new RqliteClient({ host: "localhost:4001", maxRetries: 0 })
 
-      const result = await client.status()
+      const result = await settle(client.status())
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -90,11 +90,11 @@ describe("Cluster Status", () => {
       }
     })
 
-    it("returns ConnectionError on network error", async () => {
+    it("rejects with ConnectionError on network error", async () => {
       vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("fetch failed")))
       const client = new RqliteClient({ host: "localhost:4001", maxRetries: 0 })
 
-      const result = await client.status()
+      const result = await settle(client.status())
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -112,18 +112,18 @@ describe("Cluster Status", () => {
       const fetchMock = mockFetch({ ok: true, status: 200, data: { store: { raft: { state } } } })
       const client = new RqliteClient({ host: "localhost:4001", hosts: ["localhost:4003"] })
 
-      expect(await client.isLeader()).toEqual({ ok: true, value: expected })
+      expect(await settle(client.isLeader())).toEqual({ ok: true, value: expected })
       expect(fetchMock).toHaveBeenCalledTimes(1)
       expect(fetchMock.mock.calls[0]?.[0]).toBe("http://localhost:4001/status")
     })
 
     it.each([null, {}, { store: null }, { store: { raft: {} } }])(
-      "returns an error, not false, when the status has no raft state: %j",
+      "rejects with an error, not false, when the status has no raft state: %j",
       async (data) => {
         vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify(data))))
         const client = new RqliteClient({ host: "localhost:4001" })
 
-        const result = await client.isLeader()
+        const result = await settle(client.isLeader())
 
         expect(isErr(result)).toBe(true)
         if (!result.ok) {
@@ -132,12 +132,12 @@ describe("Cluster Status", () => {
       }
     )
 
-    it("returns the error, without asking a peer, when the host is down", async () => {
+    it("rejects with the error, without asking a peer, when the host is down", async () => {
       const fetchMock = vi.fn().mockRejectedValue(new TypeError("fetch failed"))
       vi.stubGlobal("fetch", fetchMock)
       const client = new RqliteClient({ host: "localhost:4001", hosts: ["localhost:4003"] })
 
-      expect(isErr(await client.isLeader())).toBe(true)
+      expect(isErr(await settle(client.isLeader()))).toBe(true)
       expect(fetchMock).toHaveBeenCalledTimes(1)
     })
   })
@@ -153,7 +153,7 @@ describe("Cluster Status", () => {
       vi.stubGlobal("fetch", fetchMock)
       const client = new RqliteClient({ host: "localhost:4001" })
 
-      const result = await client.ready()
+      const result = await settle(client.ready())
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -171,7 +171,7 @@ describe("Cluster Status", () => {
       vi.stubGlobal("fetch", fetchMock)
       const client = new RqliteClient({ host: "localhost:4001" })
 
-      const result = await client.ready()
+      const result = await settle(client.ready())
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -189,7 +189,7 @@ describe("Cluster Status", () => {
       vi.stubGlobal("fetch", fetchMock)
       const client = new RqliteClient({ host: "localhost:4001" })
 
-      await client.ready()
+      await settle(client.ready())
 
       expect(fetchMock).toHaveBeenCalledWith(
         "http://localhost:4001/readyz",
@@ -207,7 +207,7 @@ describe("Cluster Status", () => {
       vi.stubGlobal("fetch", fetchMock)
       const client = new RqliteClient({ host: "localhost:4001" })
 
-      await client.ready({ noleader: true })
+      await settle(client.ready({ noleader: true }))
 
       expect(fetchMock).toHaveBeenCalledWith(
         "http://localhost:4001/readyz?noleader=",
@@ -215,7 +215,7 @@ describe("Cluster Status", () => {
       )
     })
 
-    it("returns AuthenticationError on 401", async () => {
+    it("rejects with AuthenticationError on 401", async () => {
       const fetchMock = vi.fn().mockResolvedValue({
         ok: false,
         status: 401,
@@ -225,7 +225,7 @@ describe("Cluster Status", () => {
       vi.stubGlobal("fetch", fetchMock)
       const client = new RqliteClient({ host: "localhost:4001" })
 
-      const result = await client.ready()
+      const result = await settle(client.ready())
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -233,11 +233,11 @@ describe("Cluster Status", () => {
       }
     })
 
-    it("returns ConnectionError on network error", async () => {
+    it("rejects with ConnectionError on network error", async () => {
       vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("fetch failed")))
       const client = new RqliteClient({ host: "localhost:4001", maxRetries: 0 })
 
-      const result = await client.ready()
+      const result = await settle(client.ready())
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -245,7 +245,7 @@ describe("Cluster Status", () => {
       }
     })
 
-    it("returns AuthenticationError on 403", async () => {
+    it("rejects with AuthenticationError on 403", async () => {
       const fetchMock = vi.fn().mockResolvedValue({
         ok: false,
         status: 403,
@@ -255,7 +255,7 @@ describe("Cluster Status", () => {
       vi.stubGlobal("fetch", fetchMock)
       const client = new RqliteClient({ host: "localhost:4001" })
 
-      const result = await client.ready()
+      const result = await settle(client.ready())
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -275,13 +275,13 @@ describe("Cluster Status", () => {
         auth: { username: "admin", password: "secret" }
       })
 
-      await client.ready()
+      await settle(client.ready())
 
       const headers = fetchMock.mock.calls[0]?.[1]?.headers as Record<string, string>
       expect(headers.Authorization).toBe(`Basic ${btoa("admin:secret")}`)
     })
 
-    it("returns ConnectionError on timeout", async () => {
+    it("rejects with ConnectionError on timeout", async () => {
       vi.stubGlobal(
         "fetch",
         vi.fn().mockImplementation(async (_url: string, init: RequestInit) => {
@@ -294,7 +294,7 @@ describe("Cluster Status", () => {
       )
       const client = new RqliteClient({ host: "localhost:4001", timeoutMs: 50, maxRetries: 0 })
 
-      const resultPromise = client.ready()
+      const resultPromise = settle(client.ready())
       await vi.advanceTimersByTimeAsync(60)
       const result = await resultPromise
 
@@ -315,7 +315,7 @@ describe("Cluster Status", () => {
       })
       const client = new RqliteClient({ host: "localhost:4001" })
 
-      const result = await client.serverVersion()
+      const result = await settle(client.serverVersion())
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -327,7 +327,7 @@ describe("Cluster Status", () => {
       mockFetch({ ok: true, status: 200, data: { http: {} } })
       const client = new RqliteClient({ host: "localhost:4001" })
 
-      const result = await client.serverVersion()
+      const result = await settle(client.serverVersion())
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -339,7 +339,7 @@ describe("Cluster Status", () => {
       mockFetch({ ok: true, status: 200, data: { build: { branch: "master" } } })
       const client = new RqliteClient({ host: "localhost:4001" })
 
-      const result = await client.serverVersion()
+      const result = await settle(client.serverVersion())
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -351,7 +351,7 @@ describe("Cluster Status", () => {
       vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("fetch failed")))
       const client = new RqliteClient({ host: "localhost:4001", maxRetries: 0 })
 
-      const result = await client.serverVersion()
+      const result = await settle(client.serverVersion())
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -384,7 +384,7 @@ describe("Cluster Status", () => {
       mockFetch({ ok: true, status: 200, data: nodesResponse })
       const client = new RqliteClient({ host: "localhost:4001" })
 
-      const result = await client.nodes()
+      const result = await settle(client.nodes())
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -434,7 +434,7 @@ describe("Cluster Status", () => {
       })
       const client = new RqliteClient({ host: "localhost:4001" })
 
-      const result = await client.nodes({ nonvoters: true })
+      const result = await settle(client.nodes({ nonvoters: true }))
 
       expect(result.ok && result.value).toEqual([
         {
@@ -480,7 +480,7 @@ describe("Cluster Status", () => {
       mockFetch({ ok: true, status: 200, data: nodesResponse })
       const client = new RqliteClient({ host: "localhost:4001" })
 
-      const result = await client.nodes()
+      const result = await settle(client.nodes())
 
       expect(result.ok && result.value.every((node) => node.voter)).toBe(true)
     })
@@ -489,7 +489,7 @@ describe("Cluster Status", () => {
       mockFetch({ ok: true, status: 200, data: nodesResponse })
       const client = new RqliteClient({ host: "localhost:4001" })
 
-      const result = await client.nodes()
+      const result = await settle(client.nodes())
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -505,7 +505,7 @@ describe("Cluster Status", () => {
       const fetchMock = mockFetch({ ok: true, status: 200, data: nodesResponse })
       const client = new RqliteClient({ host: "localhost:4001" })
 
-      await client.nodes()
+      await settle(client.nodes())
 
       expect(fetchMock).toHaveBeenCalledWith(
         "http://localhost:4001/nodes?timeout=8000ms&retries=0",
@@ -517,7 +517,7 @@ describe("Cluster Status", () => {
       const fetchMock = mockFetch({ ok: true, status: 200, data: nodesResponse })
       const client = new RqliteClient({ host: "localhost:4001" })
 
-      await client.nodes({ nonvoters: true })
+      await settle(client.nodes({ nonvoters: true }))
 
       expect(fetchMock).toHaveBeenCalledWith(
         "http://localhost:4001/nodes?timeout=8000ms&retries=0&nonvoters=",
@@ -525,11 +525,11 @@ describe("Cluster Status", () => {
       )
     })
 
-    it("returns AuthenticationError on 401", async () => {
+    it("rejects with AuthenticationError on 401", async () => {
       mockFetch({ ok: false, status: 401 })
       const client = new RqliteClient({ host: "localhost:4001", maxRetries: 0 })
 
-      const result = await client.nodes()
+      const result = await settle(client.nodes())
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -537,11 +537,11 @@ describe("Cluster Status", () => {
       }
     })
 
-    it("returns ConnectionError on network error", async () => {
+    it("rejects with ConnectionError on network error", async () => {
       vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("fetch failed")))
       const client = new RqliteClient({ host: "localhost:4001", maxRetries: 0 })
 
-      const result = await client.nodes()
+      const result = await settle(client.nodes())
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -553,7 +553,7 @@ describe("Cluster Status", () => {
       mockFetch({ ok: true, status: 200, data: {} })
       const client = new RqliteClient({ host: "localhost:4001" })
 
-      const result = await client.nodes()
+      const result = await settle(client.nodes())
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -574,7 +574,7 @@ describe("Cluster Status", () => {
       mockFetch({ ok: true, status: 200, data: nodeWithoutTime })
       const client = new RqliteClient({ host: "localhost:4001" })
 
-      const result = await client.nodes()
+      const result = await settle(client.nodes())
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
