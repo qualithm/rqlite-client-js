@@ -436,16 +436,16 @@ if (results.ok) {
 ### Cluster Operations
 
 ```ts
-// Node readiness
+// Readiness of the configured host alone: no failover, no retry, no redirect
 const ready = await client.ready()
 if (ready.ok && ready.value.ready) {
-  console.log("node is ready, leader:", ready.value.isLeader)
+  console.log(ready.value.url, "is ready, leader:", ready.value.isLeader)
 }
 
 // Check readiness without requiring a leader (useful during elections)
 await client.ready({ noleader: true })
 
-// Bound the check; it takes timeoutMs and signal like any other call
+// One attempt, bounded by timeoutMs; takes a signal too
 await client.ready({ timeoutMs: 1_000 })
 
 // List cluster nodes

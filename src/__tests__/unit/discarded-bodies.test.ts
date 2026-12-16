@@ -94,18 +94,13 @@ describe("dropped response bodies", () => {
     expect(denied.cancelled()).toBe(true)
   })
 
-  it("cancels ready()'s redirect and 401 bodies", async () => {
-    const redirect = tracked(307, { Location: "http://localhost:4003/readyz" })
+  it("cancels ready()'s 401 body", async () => {
     const unauthorized = tracked(401)
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValueOnce(redirect.response).mockResolvedValueOnce(unauthorized.response)
-    )
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(unauthorized.response))
 
     const result = await client().ready()
 
     expect(result.ok).toBe(false)
-    expect(redirect.cancelled()).toBe(true)
     expect(unauthorized.cancelled()).toBe(true)
   })
 
