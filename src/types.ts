@@ -297,6 +297,18 @@ export type CallOptions = {
   signal?: AbortSignal
 }
 
+/** Options for the raw `get` and `post` methods. */
+export type RawCallOptions = {
+  /** Request timeout in milliseconds (overrides the client's `timeoutMs`). */
+  timeoutMs?: number
+  /**
+   * Whether the request is safe to send again after it may have reached the server. Defaults to
+   * `true` for `get` and `false` for `post`, which is then retried only when it provably wasn't
+   * applied.
+   */
+  idempotent?: boolean
+}
+
 /** Options for a call that reads. */
 export type ReadOptions = {
   /** Read consistency level (overrides client default). */
@@ -515,14 +527,16 @@ export type RqliteClientLike = {
   get: <T>(
     path: string,
     params?: Record<string, string>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: RawCallOptions
   ) => Promise<Result<T, RqliteClientError>>
-  /** Send a POST to a node path and parse the JSON response. */
+  /** Send a POST to a node path and parse the JSON response. Not retried once sent, by default. */
   post: <T>(
     path: string,
     body: unknown,
     params?: Record<string, string>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: RawCallOptions
   ) => Promise<Result<T, RqliteClientError>>
   /** Execute one write statement. */
   execute: (

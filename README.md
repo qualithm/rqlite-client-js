@@ -439,6 +439,21 @@ if (results.ok) {
 }
 ```
 
+### Raw Requests
+
+`get()` and `post()` reach an endpoint the typed methods don't cover. The path must start with a
+single `/`, and the response type is yours to assert.
+
+```ts
+const vars = await client.get<Record<string, unknown>>("/debug/vars")
+
+// A post is treated as a write: it isn't resent once it may have reached the server
+await client.post("/db/load", body, undefined, undefined, { timeoutMs: 60_000 })
+
+// A post that only reads is safe to retry like a read
+await client.post("/db/query", [["SELECT 1"]], undefined, undefined, { idempotent: true })
+```
+
 ### Cluster Operations
 
 ```ts
