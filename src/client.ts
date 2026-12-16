@@ -13,6 +13,7 @@ import {
 import { IllFormedStringError, parseLosslessJson, stringifyJson } from "./json.js"
 import { err, ok, type Result } from "./result.js"
 import type {
+  CallOptions,
   ClusterNode,
   ExecuteOptions,
   ExecuteResult,
@@ -562,21 +563,56 @@ export class RqliteClient implements RqliteClientLike {
     if (options?.noleader === true) {
       params.noleader = ""
     }
-    const [host] = this.seeds
-    const result = await this.send(
+    const result = await this.sendToHost("/readyz", params, options, this.readReadiness)
+    return result.ok ? ok({ ...result.value, url: this.seeds[0] }) : result
+  }
+
+  /**
+   * Check if the configured node (`host`) is the cluster's leader.
+   *
+   * Reads that node's Raft state from its `/status`, once, with no failover or redirect, as
+   * `ready()` does. Leadership can move right after the answer, so don't route writes on it: rqlite
+   * forwards a write from any node. To find the leader, use `nodes()`.
+   *
+   * @example
+   * ```ts
+   * const result = await client.isLeader()
+   * if (result.ok) console.log(result.value) // true on the leader
+   * ```
+   */
+  async isLeader(options?: CallOptions): Promise<Result<boolean, RqliteClientError>> {
+    const result = await this.sendToHost<unknown>("/status", {}, options, this.readJsonBody)
+    if (!result.ok) {
+      return result
+    }
+    const store = isRecord(result.value) ? result.value.store : undefined
+    const raft = isRecord(store) ? store.raft : undefined
+    const state = isRecord(raft) ? raft.state : undefined
+    return typeof state === "string"
+      ? ok(state === "Leader")
+      : err(new ConnectionError("no raft state in status response", { url: this.seeds[0] }))
+  }
+
+  /** GET a path from the configured host alone: one attempt, no failover, no redirect. */
+  private async sendToHost<T>(
+    path: string,
+    params: Record<string, string>,
+    options: CallOptions | undefined,
+    interpret: Interpret<T>
+  ): Promise<Result<T, ClientError>> {
+    return this.send(
       {
         method: "GET",
-        path: "/readyz",
+        path,
         params,
-        peers: [host],
+        peers: [this.seeds[0]],
         maxRetries: 0,
         followRedirects: false,
         timeoutMs: options?.timeoutMs,
         signal: options?.signal
       },
-      this.readReadiness
+      interpret
     )
-    return result.ok ? ok({ ...result.value, url: host }) : result
   }
 
   /**
@@ -988,11 +1024,8 @@ export class RqliteClient implements RqliteClientLike {
     if (response.status !== 200 && response.status !== 503) {
       return err(await statusError(response, url))
     }
-    const read = await readText(response, this.maxResponseBytes, false)
-    if (!read.ok) {
-      return err(new ConnectionError("response too large", { url }))
-    }
-    return ok({ ready: response.status === 200, isLeader: read.text.includes("[Leader]") })
+    await discard(response)
+    return ok({ ready: response.status === 200 })
   }
 
   /**

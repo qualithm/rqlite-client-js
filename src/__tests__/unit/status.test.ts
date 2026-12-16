@@ -103,31 +103,51 @@ describe("Cluster Status", () => {
     })
   })
 
-  describe("ready()", () => {
-    it("returns ready with isLeader true when node is leader", async () => {
-      const fetchMock = vi.fn().mockResolvedValue({
-        ok: true,
-        status: 200,
-        text: vi.fn().mockResolvedValue("[Leader]"),
-        headers: new Headers()
-      })
-      vi.stubGlobal("fetch", fetchMock)
-      const client = new RqliteClient({ host: "localhost:4001" })
+  describe("isLeader()", () => {
+    it.each([
+      ["Leader", true],
+      ["Follower", false],
+      ["Candidate", false]
+    ])("reads the raft state %s from the configured host's /status", async (state, expected) => {
+      const fetchMock = mockFetch({ ok: true, status: 200, data: { store: { raft: { state } } } })
+      const client = new RqliteClient({ host: "localhost:4001", hosts: ["localhost:4003"] })
 
-      const result = await client.ready()
-
-      expect(isOk(result)).toBe(true)
-      if (result.ok) {
-        expect(result.value.ready).toBe(true)
-        expect(result.value.isLeader).toBe(true)
-      }
+      expect(await client.isLeader()).toEqual({ ok: true, value: expected })
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(fetchMock.mock.calls[0]?.[0]).toBe("http://localhost:4001/status")
     })
 
-    it("returns ready with isLeader false when node is not leader", async () => {
+    it.each([null, {}, { store: null }, { store: { raft: {} } }])(
+      "returns an error, not false, when the status has no raft state: %j",
+      async (data) => {
+        vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify(data))))
+        const client = new RqliteClient({ host: "localhost:4001" })
+
+        const result = await client.isLeader()
+
+        expect(isErr(result)).toBe(true)
+        if (!result.ok) {
+          expect(result.error.message).toBe("no raft state in status response")
+        }
+      }
+    )
+
+    it("returns the error, without asking a peer, when the host is down", async () => {
+      const fetchMock = vi.fn().mockRejectedValue(new TypeError("fetch failed"))
+      vi.stubGlobal("fetch", fetchMock)
+      const client = new RqliteClient({ host: "localhost:4001", hosts: ["localhost:4003"] })
+
+      expect(isErr(await client.isLeader())).toBe(true)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe("ready()", () => {
+    it("returns ready on a 200", async () => {
       const fetchMock = vi.fn().mockResolvedValue({
         ok: true,
         status: 200,
-        text: vi.fn().mockResolvedValue("[Not Leader]"),
+        text: vi.fn().mockResolvedValue("[+]node ok\n[+]leader ok\n[+]store ok"),
         headers: new Headers()
       })
       vi.stubGlobal("fetch", fetchMock)
@@ -138,7 +158,6 @@ describe("Cluster Status", () => {
       expect(isOk(result)).toBe(true)
       if (result.ok) {
         expect(result.value.ready).toBe(true)
-        expect(result.value.isLeader).toBe(false)
       }
     })
 
@@ -146,7 +165,7 @@ describe("Cluster Status", () => {
       const fetchMock = vi.fn().mockResolvedValue({
         ok: false,
         status: 503,
-        text: vi.fn().mockResolvedValue("[Not Leader]"),
+        text: vi.fn().mockResolvedValue("[+]node ok\n[+]leader does not exist"),
         headers: new Headers()
       })
       vi.stubGlobal("fetch", fetchMock)
@@ -157,7 +176,6 @@ describe("Cluster Status", () => {
       expect(isOk(result)).toBe(true)
       if (result.ok) {
         expect(result.value.ready).toBe(false)
-        expect(result.value.isLeader).toBe(false)
       }
     })
 
@@ -165,7 +183,7 @@ describe("Cluster Status", () => {
       const fetchMock = vi.fn().mockResolvedValue({
         ok: true,
         status: 200,
-        text: vi.fn().mockResolvedValue("[Leader]"),
+        text: vi.fn().mockResolvedValue("[+]node ok\n[+]leader ok\n[+]store ok"),
         headers: new Headers()
       })
       vi.stubGlobal("fetch", fetchMock)
@@ -183,7 +201,7 @@ describe("Cluster Status", () => {
       const fetchMock = vi.fn().mockResolvedValue({
         ok: true,
         status: 200,
-        text: vi.fn().mockResolvedValue("[Leader]"),
+        text: vi.fn().mockResolvedValue("[+]node ok\n[+]leader ok\n[+]store ok"),
         headers: new Headers()
       })
       vi.stubGlobal("fetch", fetchMock)
@@ -248,7 +266,7 @@ describe("Cluster Status", () => {
       const fetchMock = vi.fn().mockResolvedValue({
         ok: true,
         status: 200,
-        text: vi.fn().mockResolvedValue("[Leader]"),
+        text: vi.fn().mockResolvedValue("[+]node ok\n[+]leader ok\n[+]store ok"),
         headers: new Headers()
       })
       vi.stubGlobal("fetch", fetchMock)

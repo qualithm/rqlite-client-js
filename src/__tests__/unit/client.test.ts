@@ -226,11 +226,11 @@ describe("RqliteClient", () => {
       )
     })
 
-    it("refuses a readyz body past the cap", async () => {
+    it("reads readiness from the status alone, whatever the body's size", async () => {
       const { response } = streamed(1024 * 1024)
       const result = await clientFor(response, 4096).ready()
 
-      expect(isErr(result) && result.error.message).toBe("response too large")
+      expect(isOk(result) && result.value.ready).toBe(true)
     })
 
     it("truncates a non-2xx body from a fetch that gives no body stream", async () => {
@@ -253,25 +253,6 @@ describe("RqliteClient", () => {
       expect(isErr(result) && result.error instanceof ConnectionError && result.error.body).toBe(
         "y".repeat(256)
       )
-    })
-
-    it("refuses a readyz body past the cap from a fetch that gives no body stream", async () => {
-      const fetchMock = vi.fn().mockResolvedValue({
-        ok: true,
-        status: 200,
-        body: null,
-        text: vi.fn().mockResolvedValue("z".repeat(5000)),
-        headers: new Headers()
-      })
-      const client = new RqliteClient({
-        host: "localhost:4001",
-        clusterDiscovery: false,
-        maxRetries: 0,
-        maxResponseBytes: 4096,
-        fetch: fetchMock
-      })
-
-      expect(isErr(await client.ready())).toBe(true)
     })
   })
 
@@ -611,7 +592,7 @@ describe("RqliteClient", () => {
     it("re-resolves and retries once on 401 from a text endpoint", async () => {
       const fetchMock = mockFetchSequence([
         { ok: false, status: 401 },
-        { ok: true, status: 200, text: "[+]node ok\n[Leader]" }
+        { ok: true, status: 200, text: "[+]node ok\n[+]leader ok\n[+]store ok" }
       ])
       const provider = vi
         .fn()
@@ -628,7 +609,6 @@ describe("RqliteClient", () => {
       expect(isOk(result)).toBe(true)
       if (result.ok) {
         expect(result.value.ready).toBe(true)
-        expect(result.value.isLeader).toBe(true)
       }
       expect(authOf(fetchMock, 1)).toBe(basic("admin", "new"))
     })

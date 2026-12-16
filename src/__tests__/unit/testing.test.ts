@@ -86,13 +86,12 @@ describe("createMockClient", () => {
 
   it("returns configurable ready result", async () => {
     const mock = createMockClient()
-    mock.setReadyResult({ ready: false, isLeader: false, url: "http://localhost:4001" })
+    mock.setReadyResult({ ready: false, url: "http://localhost:4001" })
 
     const result = await mock.client.ready()
     expect(result.ok).toBe(true)
     if (result.ok) {
       expect(result.value.ready).toBe(false)
-      expect(result.value.isLeader).toBe(false)
     }
   })
 

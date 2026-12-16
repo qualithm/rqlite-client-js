@@ -102,6 +102,11 @@ describe("rqlite cluster", () => {
     }
   })
 
+  it("tells the leader from a follower", async () => {
+    expect(await clientFor(leader).isLeader()).toEqual({ ok: true, value: true })
+    expect(await clientFor(followers[0]).isLeader()).toEqual({ ok: true, value: false })
+  })
+
   it("reports a stopped node as unreachable from ready(), whatever its peers say", async () => {
     const stopped = followers[1]
     cluster.stop(stopped)
