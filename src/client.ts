@@ -1099,7 +1099,8 @@ export class RqliteClient implements RqliteClientLike {
         if (stopped !== undefined) {
           return err(stopped)
         }
-        lastError = mapFetchError(error, url)
+        // Only the attempt's own timer is left to have aborted it.
+        lastError = mapFetchError(error, url, controller.signal.aborted)
         // A write that may have reached the server is never sent again: a
         // timed-out write can already be applied, and a second send applies
         // it twice.
@@ -1517,7 +1518,10 @@ async function statusError(response: Response, url: string): Promise<ClientError
   })
 }
 
-/** Decode a response's JSON body, or map its failure status to an error. */
+/**
+ * Decode a response's JSON body, or map its failure status to an error. Rejects when the body can't
+ * be read, so the caller treats it as a transport failure.
+ */
 async function handleResponse<T>(
   response: Response,
   url: string,
@@ -1528,19 +1532,15 @@ async function handleResponse<T>(
     return err(await statusError(response, url))
   }
 
-  try {
-    const read = await readJson(response, maxBytes, parse)
-    if (!read.ok) {
-      return err(new ConnectionError("response too large", { url }))
-    }
+  const read = await readJson(response, maxBytes, parse)
+  if (read.ok) {
     return ok(read.value as T)
-  } catch (error) {
-    // An abort while reading the body is the request's timeout, cancel or destroy, not bad JSON.
-    if (error instanceof DOMException && error.name === "AbortError") {
-      throw error
-    }
-    return err(new ConnectionError("failed to parse response as JSON", { url, cause: error }))
   }
+  return err(
+    read.cause === undefined
+      ? new ConnectionError("response too large", { url })
+      : new ConnectionError("failed to parse response as JSON", { url, cause: read.cause })
+  )
 }
 
 type BodyRead = { ok: true; text: string } | { ok: false }
@@ -1647,23 +1647,29 @@ type JsonParser = (text: string) => unknown
  * @param response the response to read
  * @param maxBytes the most bytes read
  * @param parse decodes the body text; `undefined` for the native `JSON.parse`
- * @returns the parsed value, or `ok: false` when the body is longer than `maxBytes`
- * @throws {SyntaxError} when the body is not JSON
+ * @returns the parsed value, or `ok: false` with the parse error as `cause` for a complete body that
+ *   isn't JSON, and with no `cause` for one longer than `maxBytes`
+ * @throws the transport's error when the body can't be read to its end
  */
 async function readJson(
   response: Response,
   maxBytes: number,
   parse: JsonParser | undefined
-): Promise<{ ok: true; value: unknown } | { ok: false }> {
-  // A custom fetch may hand back a response with no body stream, and only text() and json().
-  const stream = response.body as ReadableStream<Uint8Array> | null | undefined
-  if (stream === null || stream === undefined) {
-    const value: unknown =
-      parse === undefined ? await response.json() : parse(await response.text())
-    return { ok: true, value }
+): Promise<{ ok: true; value: unknown } | { ok: false; cause?: SyntaxError }> {
+  try {
+    // A custom fetch may hand back a response with no body stream, and only text() and json().
+    const stream = response.body as ReadableStream<Uint8Array> | null | undefined
+    if ((stream === null || stream === undefined) && parse === undefined) {
+      return { ok: true, value: await response.json() }
+    }
+    const read = await readText(response, maxBytes, false)
+    return read.ok ? { ok: true, value: (parse ?? JSON.parse)(read.text) } : read
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      return { ok: false, cause: error }
+    }
+    throw error
   }
-  const read = await readText(response, maxBytes, false)
-  return read.ok ? { ok: true, value: (parse ?? JSON.parse)(read.text) } : read
 }
 
 /** Error codes that prove a request never reached a server (Bun and Node spellings). */
@@ -1701,9 +1707,15 @@ function retryable(options: HttpCall, error: unknown): boolean {
   return options.idempotent !== false || neverSent(error)
 }
 
-/** Map a fetch error (network, timeout, etc.) to a ConnectionError. */
-function mapFetchError(error: unknown, url: string): ConnectionError {
-  if (error instanceof DOMException && error.name === "AbortError") {
+/**
+ * Map a failed fetch or body read to a ConnectionError.
+ * @param error what the runtime threw
+ * @param url the URL of the attempt
+ * @param timedOut whether the attempt's timer had fired
+ * @returns the error, with the runtime's as its `cause`
+ */
+function mapFetchError(error: unknown, url: string, timedOut: boolean): ConnectionError {
+  if (timedOut || (error instanceof DOMException && error.name === "AbortError")) {
     return new ConnectionError("request timed out", {
       url,
       cause: error,

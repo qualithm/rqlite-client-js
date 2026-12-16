@@ -463,9 +463,9 @@ const status = await client.status()
 
 ### Retries and Idempotency
 
-On a transient failure (a refused or reset connection, a timeout, a leader election) the client
-retries with jittered exponential backoff, up to `maxRetries`, moving to the next known peer each
-time:
+On a transient failure (a refused or reset connection, a timeout, a response cut off part way) the
+client retries with jittered exponential backoff, up to `maxRetries`, moving to the next known peer
+each time:
 
 - **Reads** (`query`, `queryBatch`, `status` and the like) are resent on any transient failure.
 - **Writes** (`execute`, `executeBatch`, `requestBatch`) are resent only when the request provably
