@@ -251,6 +251,11 @@ or IDs: rqlite hasn't run it yet, and only logs a statement that fails later. If
 the server's limit, just under the request timeout, the write is still queued: the call returns a
 `QueryError` with `outcomeUnknown` set, so don't send it again blindly.
 
+A queued write can't be a transaction: rqlite ignores `transaction` on one, and batches its
+statements with other callers', applied together or one by one as the server's `-write-queue-tx`
+flag says. The client refuses `queue` with `transaction: true`, sending nothing. Leave `queue` out
+when the statements must all apply or none.
+
 #### Partial Batches
 
 Without `transaction: true`, rqlite runs every statement in a batch and applies each one that
