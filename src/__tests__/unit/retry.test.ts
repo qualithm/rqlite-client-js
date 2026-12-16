@@ -152,6 +152,26 @@ describe("other HTTP errors", () => {
 })
 
 describe("retry budget", () => {
+  it("bounds each attempt, not the call, with timeoutMs", async () => {
+    const fetchMock = vi.fn(
+      async (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("signal is aborted", "AbortError"))
+          })
+        })
+    )
+    vi.stubGlobal("fetch", fetchMock)
+
+    const { result, elapsedMs } = await settle(
+      createClient({ timeoutMs: 100, maxRetries: 2 }).query("SELECT 1")
+    )
+
+    expect(connectionError(result).reason).toBe("timeout")
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(elapsedMs).toBeGreaterThanOrEqual(300)
+  })
+
   it("caps a retry's timeout at what is left of the budget", async () => {
     const fetchMock = vi.fn(
       async (_url: string, init?: RequestInit) =>

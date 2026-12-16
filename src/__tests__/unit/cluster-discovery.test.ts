@@ -512,9 +512,9 @@ describe("Cluster Discovery", () => {
 
       expect(isErr(result)).toBe(true)
       expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
-        "http://localhost:4001/db/execute",
-        "http://localhost:4003/db/execute",
-        "http://localhost:4005/db/execute"
+        "http://localhost:4001/db/execute?blob_array=",
+        "http://localhost:4003/db/execute?blob_array=",
+        "http://localhost:4005/db/execute?blob_array="
       ])
     })
 
@@ -537,7 +537,7 @@ describe("Cluster Discovery", () => {
       await client.execute("INSERT INTO foo VALUES(1)")
 
       expect(new Set(fetchMock.mock.calls.map(([url]) => String(url)))).toEqual(
-        new Set(["http://localhost:4001/db/execute"])
+        new Set(["http://localhost:4001/db/execute?blob_array="])
       )
     })
 
@@ -629,9 +629,9 @@ describe("Cluster Discovery", () => {
 
       expect(isOk(result)).toBe(true)
       expect(fetchMock.mock.calls.map((call) => call[0] as string)).toEqual([
-        "https://localhost:4001/db/execute",
-        "https://localhost:4003/db/execute",
-        "https://localhost:4005/db/execute"
+        "https://localhost:4001/db/execute?blob_array=",
+        "https://localhost:4003/db/execute?blob_array=",
+        "https://localhost:4005/db/execute?blob_array="
       ])
     })
 
@@ -666,9 +666,9 @@ describe("Cluster Discovery", () => {
         expect(url.startsWith("https:")).toBe(true)
       }
       // Failover reached the https peer, so the list was refreshed with it.
-      expect(urls.slice(2)).toContain("https://localhost:4003/db/execute")
+      expect(urls.slice(2)).toContain("https://localhost:4003/db/execute?blob_array=")
       // The primary stays first.
-      expect(urls[2]).toBe("https://localhost:4001/db/execute")
+      expect(urls[2]).toBe("https://localhost:4001/db/execute?blob_array=")
       expect(logger.warn).toHaveBeenCalledTimes(1)
       expect(logger.warn).toHaveBeenCalledWith("peer_skipped_insecure_scheme", {
         peers: ["http://attacker.example:4001"]
@@ -758,8 +758,7 @@ describe("Cluster Discovery", () => {
         .mockImplementationOnce(networkError)
         .mockResolvedValueOnce(createMockResponse(successResponse()))
         .mockResolvedValueOnce(createMockResponse({ ok: true, status: 200, data: nodes }))
-        // Primary fails again, the discovered http:// peer answers
-        .mockImplementationOnce(networkError)
+        // The failed primary is passed over, and the discovered http:// peer answers
         .mockResolvedValueOnce(createMockResponse(successResponse()))
         .mockResolvedValue(createMockResponse({ ok: true, status: 200, data: nodes }))
       vi.stubGlobal("fetch", fetchMock)
@@ -778,8 +777,8 @@ describe("Cluster Discovery", () => {
       expect(isOk(await client.execute("INSERT INTO foo VALUES(2)"))).toBe(true)
 
       const urls = fetchMock.mock.calls.map((call) => call[0] as string)
-      expect(urls[1]).toBe("http://localhost:4003/db/execute")
-      expect(urls[4]).toBe("http://localhost:4007/db/execute")
+      expect(urls[1]).toBe("http://localhost:4003/db/execute?blob_array=")
+      expect(urls[3]).toBe("http://localhost:4007/db/execute?blob_array=")
       expect(logger.warn).not.toHaveBeenCalled()
     })
   })

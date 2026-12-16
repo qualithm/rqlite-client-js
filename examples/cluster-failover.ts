@@ -21,7 +21,9 @@ async function main(): Promise<void> {
   console.log("=== Cluster Failover ===\n")
 
   // Connect with a seed host list. If localhost:4001 is unreachable, the client
-  // will try localhost:4003 and localhost:4005 before giving up.
+  // will try localhost:4003 and localhost:4005 before giving up. Later requests pass over a node
+  // that timed out or refused for a cool-down (1 second, doubling up to 30), then one request
+  // probes it, and it is preferred again once it answers.
   // After the first successful request, /nodes is queried in the background and
   // the peer list is updated with the authoritative cluster membership.
   const client = createRqliteClient({

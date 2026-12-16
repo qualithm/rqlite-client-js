@@ -16,11 +16,11 @@ dependencies — uses native `fetch`.
 - **Consistency levels** — `none`, `weak`, `strong`
 - **Freshness control** — bounded staleness for `none` consistency reads
 - **Leader redirect** — automatic 301/307 redirect following
-- **Cluster discovery** — automatic peer discovery via `/nodes`; rotates through all peers on
-  failure
+- **Cluster discovery** — automatic peer discovery via `/nodes`; reads fail over to the next peer,
+  and a peer that is down is passed over
 - **Multi-host seeds** — supply additional seed nodes for bootstrapping via `hosts`
-- **Retry with backoff** — configurable exponential backoff; writes are resent only when they never
-  left (see [Retries and Idempotency](#retries-and-idempotency))
+- **Retry with backoff** — reads are retried on transient failures; writes only when nothing was
+  applied (see [Failure Behaviour](#failure-behaviour))
 - **Authentication** — HTTP basic auth, static or resolved on demand for rotating credentials
 - **TLS & mTLS** — HTTPS via native fetch; custom `fetch` injection for client certificates
 - **Cluster inspection** — node status, readiness, and cluster listing
@@ -93,12 +93,12 @@ const client = createRqliteClient({
     username: "admin",
     password: "secret"
   },
-  timeoutMs: 10_000, // default request timeout
+  timeoutMs: 10_000, // timeout of each attempt, not of the whole call
   maxResponseBytes: 64 * 1024 * 1024, // largest response body read
   consistencyLevel: "weak", // default for queries
   followRedirects: true, // follow leader redirects
-  maxRetries: 3, // retries after a transient failure (see Retries and Idempotency)
-  maxRedirects: 5, // redirect attempts during leader election
+  maxRetries: 3, // retries after a transient failure (see Failure Behaviour)
+  maxRedirects: 5, // leader redirects one call may follow
   retryBaseDelayMs: 100, // backoff base delay
   retryBudgetMs: 10_000, // time a call may spend on retries
   hosts: ["localhost:4003", "localhost:4005"], // additional seed nodes
@@ -142,6 +142,11 @@ nodes `/nodes` reports (filtered and ordered by `peerFilter`, if set), then the 
 Behind a load balancer or Kubernetes Service, discovery sends failover to the node addresses rqlite
 advertises, which may be in other regions: set `clusterDiscovery: false` to stay on the Service, or
 pass a `peerFilter`.
+
+A peer that times out or can't be reached is passed over for a cool-down (1 second, doubling with
+each failure in a row up to 30 seconds), so one hung node costs one timeout, not one per request.
+After it one request probes the peer, which takes its usual place again once it answers. When every
+peer is cooling down, requests still try them all.
 
 Seeds in `hosts` are tried on failover whether or not `clusterDiscovery` is on. With `tls: true`,
 every peer must be `https`: a seed written as `http://…` throws a `ConfigError` when the client is
@@ -299,6 +304,23 @@ import { real } from "@qualithm/rqlite-client"
 await client.query("SELECT ? / 2", [real(3)]) // 1.5
 ```
 
+#### BLOBs
+
+Bind bytes as a `Uint8Array`. Every BLOB in a result, in query rows and in `RETURNING` rows, reads
+back as a `Uint8Array`.
+
+```ts
+await client.execute("INSERT INTO file(hash) VALUES(?)", [new Uint8Array([0, 1, 2, 255])])
+const result = await client.query("SELECT hash FROM file")
+// result.value.values → [[Uint8Array [0, 1, 2, 255]]]
+```
+
+#### Values That Can't Be Bound
+
+JSON has no NaN, infinity or `undefined`, and would carry each as NULL. A statement holding one, or
+a function or symbol, returns a `QueryError` naming the parameter before any request is sent. Pass
+`null` to bind NULL.
+
 #### Strings
 
 A string parameter must be well-formed UTF-16. One holding a lone surrogate, such as half of an
@@ -434,6 +456,21 @@ if (results.ok) {
 }
 ```
 
+### Raw Requests
+
+`get()` and `post()` reach an endpoint the typed methods don't cover. The path must start with a
+single `/`, and the response type is yours to assert.
+
+```ts
+const vars = await client.get<Record<string, unknown>>("/debug/vars")
+
+// A post is treated as a write: it isn't resent once it may have reached the server
+await client.post("/db/load", body, undefined, undefined, { timeoutMs: 60_000 })
+
+// A post that only reads is safe to retry like a read
+await client.post("/db/query", [["SELECT 1"]], undefined, undefined, { idempotent: true })
+```
+
 ### Cluster Operations
 
 ```ts
@@ -462,11 +499,15 @@ if (nodes.ok) {
   }
 }
 
+// The answering node probes the others first and reports one that hangs as unreachable, with its
+// error. It waits probeTimeoutMs for each, by default four fifths of the call's timeout.
+await client.nodes({ probeTimeoutMs: 2_000 })
+
 // Full node status
 const status = await client.status()
 ```
 
-### Retries and Idempotency
+### Failure Behaviour
 
 After a transient failure the client retries with jittered exponential backoff, moving to the next
 known peer each time:
@@ -484,6 +525,10 @@ leader to apply it. `maxRetries` (default 3) bounds the retries. Waiting for a l
 against it, because an election outlasts a few quick retries. `retryBudgetMs` bounds both: it is the
 time a call may spend on retries after its first failure, by default the call's `timeoutMs` and at
 least 5 seconds. `maxRetries: 0` turns all retries off.
+
+A leader redirect isn't a retry: it doesn't count against `maxRetries`, and a call may follow
+`maxRedirects` of them (default 5) before it fails with `too many redirects`. `ready()` and
+`isLeader()` ask the configured `host` once: they never retry, fail over or follow a redirect.
 
 Both `ConnectionError` and `QueryError` carry `outcomeUnknown`. It is `true` when a write may have
 been applied even though the call failed: it timed out or lost its connection, or the answer was an
@@ -505,10 +550,20 @@ if (!result.ok && ConnectionError.isError(result.error)) {
 
 #### Timeouts, Cancellation and `destroy()`
 
-`timeoutMs` bounds each attempt, not the whole call: a read that times out moves to the next peer,
-so the worst case is about `timeoutMs + retryBudgetMs`. A caller's `signal` and `destroy()` stop the
-call at once, with no retry and no further backoff. Each returns a `ConnectionError` whose `reason`
-says which:
+`timeoutMs` (default 10 seconds, or per call) bounds each attempt, not the whole call. Each redirect
+hop is an attempt with its own timeout, and so is the replay after a refreshed credential. After the
+first failure, every attempt is cut to what is left of `retryBudgetMs`. The longest a call can take
+is therefore about:
+
+```text
+timeoutMs × (1 + redirects followed before the first failure) + retryBudgetMs
+```
+
+With the defaults and no redirect that is 20 seconds. To bound the whole call, pass a `signal` such
+as `AbortSignal.timeout(5_000)`.
+
+A caller's `signal` and `destroy()` stop the call at once, with no retry and no further backoff.
+Each returns a `ConnectionError` whose `reason` says which:
 
 | `reason`      | `message`             | When                                                      |
 | ------------- | --------------------- | --------------------------------------------------------- |

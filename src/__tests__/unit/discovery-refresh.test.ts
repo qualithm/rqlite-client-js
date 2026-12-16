@@ -179,11 +179,11 @@ describe("discovery refresh", () => {
     await vi.waitFor(() => {
       expect(nodesCalls(fetchMock)).toBe(3)
     })
-    const nodesUrls = fetchMock.mock.calls.map((c) => c[0]).filter((u) => u.endsWith("/nodes"))
-    expect(nodesUrls.slice(1)).toEqual([
-      "http://localhost:4001/nodes",
-      "http://localhost:4003/nodes"
-    ])
+    const nodesUrls = fetchMock.mock.calls
+      .map((c) => new URL(c[0]))
+      .filter((url) => url.pathname === "/nodes")
+      .map((url) => url.origin)
+    expect(nodesUrls.slice(1)).toEqual(["http://localhost:4001", "http://localhost:4003"])
   })
 
   it.each([0, -1, Number.NaN])("rejects a discoveryRefreshMs of %d", (value) => {

@@ -11,7 +11,9 @@ import {
   type RqliteClientError
 } from "./errors.js"
 import { IllFormedStringError, parseLosslessJson, stringifyJson } from "./json.js"
+import { PeerHealth } from "./peer-health.js"
 import { err, ok, type Result } from "./result.js"
+import { encodeStatements, isSqlStatement } from "./statements.js"
 import type {
   CallOptions,
   ClusterNode,
@@ -23,6 +25,7 @@ import type {
   PaginationOptions,
   QueryOptions,
   QueryResult,
+  RawCallOptions,
   ReadOptions,
   ReadyOptions,
   ReadyResult,
@@ -34,7 +37,6 @@ import type {
   RqliteConfig,
   RqliteLogger,
   SqlParam,
-  SqlStatement,
   SqlValue,
   Statement
 } from "./types.js"
@@ -165,6 +167,7 @@ export class RqliteClient implements RqliteClientLike {
   private readonly parse: JsonParser | undefined
   /** Ordered list of known peer base URLs. The primary host is always first. */
   private peers: string[]
+  private readonly peerHealth = new PeerHealth()
   /** The configured host and seeds, in order; kept in the peer list through every discovery. */
   private readonly seeds: string[]
   /**
@@ -237,40 +240,61 @@ export class RqliteClient implements RqliteClientLike {
   }
 
   /**
-   * Send a GET request and parse the JSON response.
+   * Send a GET request and parse the JSON response. Retried like any read.
    *
    * @param path - A path on the node, starting with a single `/`. An absolute or
    *   protocol-relative URL is refused with a `ConnectionError` and no request is
    *   sent, because the request carries the client's credentials.
+   * @param params - Query parameters.
+   * @param signal - Cancels the request.
+   * @param options - The call's timeout, and whether it may be retried after it was sent.
    */
   async get<T>(
     path: string,
     params?: Record<string, string>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: RawCallOptions
   ): Promise<Result<T, RqliteClientError>> {
     if (!isNodePath(path)) {
       return err(new ConnectionError("path is not relative to the node"))
     }
-    return this.request<T>({ method: "GET", path, params, signal })
+    return this.request<T>({ method: "GET", path, params, signal, ...options })
   }
 
   /**
    * Send a POST request with a JSON body and parse the response.
    *
+   * Treated as a write: once it may have reached the server it isn't sent again, since a second send
+   * could apply it twice. Pass `{ idempotent: true }` for a POST that is safe to repeat, such as one
+   * to `/db/query`.
+   *
    * @param path - A path on the node, starting with a single `/`. An absolute or
    *   protocol-relative URL is refused with a `ConnectionError` and no request is
    *   sent, because the request carries the client's credentials.
+   * @param body - Sent as JSON.
+   * @param params - Query parameters.
+   * @param signal - Cancels the request.
+   * @param options - The call's timeout, and whether it may be retried after it was sent.
    */
   async post<T>(
     path: string,
     body: unknown,
     params?: Record<string, string>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: RawCallOptions
   ): Promise<Result<T, RqliteClientError>> {
     if (!isNodePath(path)) {
       return err(new ConnectionError("path is not relative to the node"))
     }
-    return this.request<T>({ method: "POST", path, body, params, signal })
+    return this.request<T>({
+      method: "POST",
+      path,
+      body,
+      params,
+      signal,
+      timeoutMs: options?.timeoutMs,
+      idempotent: options?.idempotent ?? false
+    })
   }
 
   /**
@@ -320,12 +344,16 @@ export class RqliteClient implements RqliteClientLike {
     if (waiting && options.queue !== true) {
       return err(new QueryError("wait requires queue"))
     }
+    const encoded = encodeStatements(statements)
+    if (!encoded.ok) {
+      return encoded
+    }
     const requestTimeout = options?.timeoutMs ?? this.defaultTimeout
-    const params = withTimings(buildExecuteParams(options, requestTimeout), this.defaults)
+    const params = withFormat(buildExecuteParams(options, requestTimeout), this.defaults)
     const result = await this.request<RqliteExecuteResponse>({
       method: "POST",
       path: "/db/execute",
-      body: statements.map(toWire),
+      body: encoded.value,
       params,
       signal: options?.signal,
       timeoutMs: options?.timeoutMs,
@@ -395,11 +423,15 @@ export class RqliteClient implements RqliteClientLike {
     statements: Statement[],
     options?: QueryOptions
   ): Promise<Result<QueryResult[], RqliteClientError>> {
-    const queryParams = withTimings(buildQueryParams(options, this.defaults), this.defaults)
+    const encoded = encodeStatements(statements)
+    if (!encoded.ok) {
+      return encoded
+    }
+    const queryParams = withFormat(buildQueryParams(options, this.defaults), this.defaults)
     const result = await this.request<RqliteQueryResponse>({
       method: "POST",
       path: "/db/query",
-      body: statements.map(toWire),
+      body: encoded.value,
       params: queryParams,
       signal: options?.signal,
       timeoutMs: options?.timeoutMs
@@ -516,11 +548,15 @@ export class RqliteClient implements RqliteClientLike {
     statements: Statement[],
     options?: RequestBatchOptions
   ): Promise<Result<RequestResult[], RqliteClientError>> {
-    const params = withTimings(buildRequestParams(options, this.defaults), this.defaults)
+    const encoded = encodeStatements(statements)
+    if (!encoded.ok) {
+      return encoded
+    }
+    const params = withFormat(buildRequestParams(options, this.defaults), this.defaults)
     const result = await this.request<RqliteRequestResponse>({
       method: "POST",
       path: "/db/request",
-      body: statements.map(toWire),
+      body: encoded.value,
       params,
       signal: options?.signal,
       timeoutMs: options?.timeoutMs,
@@ -656,6 +692,10 @@ export class RqliteClient implements RqliteClientLike {
    * Calls the `/nodes` endpoint and returns each node's leader status, reachability and, for a
    * node that can't be reached, the error. Such a node may have no `apiAddr`.
    *
+   * The answering node probes every other node first, each for at most `probeTimeoutMs` (by default
+   * four fifths of the call's timeout), so a node that hangs is reported as unreachable before the
+   * call itself times out.
+   *
    * @example
    * ```ts
    * const result = await client.nodes()
@@ -667,11 +707,18 @@ export class RqliteClient implements RqliteClientLike {
    * ```
    */
   async nodes(options?: NodesOptions): Promise<Result<ClusterNode[], RqliteClientError>> {
-    const params: Record<string, string> = {}
+    const timeoutMs = options?.timeoutMs ?? this.defaultTimeout
+    const params = nodesParams(options?.probeTimeoutMs ?? serverTimeoutMs(timeoutMs))
     if (options?.nonvoters === true) {
       params.nonvoters = ""
     }
-    const result = await this.get<RqliteNodesResponse>("/nodes", params, options?.signal)
+    const result = await this.request<RqliteNodesResponse>({
+      method: "GET",
+      path: "/nodes",
+      params,
+      timeoutMs,
+      signal: options?.signal
+    })
     if (!result.ok) {
       return result
     }
@@ -794,7 +841,14 @@ export class RqliteClient implements RqliteClientLike {
    */
   private async discoverPeers(peer: string, trusted: boolean): Promise<boolean> {
     const nodes = await this.send<unknown>(
-      { method: "GET", path: "/nodes", peers: [peer], maxRetries: 0, followRedirects: false },
+      {
+        method: "GET",
+        path: "/nodes",
+        params: nodesParams(serverTimeoutMs(this.defaultTimeout)),
+        peers: [peer],
+        maxRetries: 0,
+        followRedirects: false
+      },
       async (response, url) => {
         if (response.ok) {
           return this.readJsonBody(response, url, false)
@@ -862,6 +916,7 @@ export class RqliteClient implements RqliteClientLike {
       }
     }
     this.peers = merged
+    this.peerHealth.keep(merged)
     if (trusted) {
       this.knownHosts = new Set([...merged, ...known].map(originOf))
     }
@@ -1107,8 +1162,8 @@ export class RqliteClient implements RqliteClientLike {
       return encoded
     }
 
-    // Try each peer in order, moving to the next after each failure.
-    const peers = call.peers ?? this.peers
+    // Try each peer in order, healthy ones first, moving to the next after each failure.
+    const peers = call.peers ?? this.peerHealth.order(this.peers)
     let peerIndex = 0
     let redirects = 0
     // A redirect target may point outside the peer list — track it separately.
@@ -1129,6 +1184,8 @@ export class RqliteClient implements RqliteClientLike {
         followRedirects: call.followRedirects ?? this.followRedirects,
         reauthed
       })
+
+      this.recordHealth(call, peer, redirectUrl, step)
 
       if (step.kind === "redirect") {
         if (++redirects > this.maxRedirects) {
@@ -1154,15 +1211,65 @@ export class RqliteClient implements RqliteClientLike {
         return step.result
       }
 
-      const delay = plan.next(step.retry)
-      if (delay === undefined) {
-        return err(step.error)
-      }
-      if (!(await sleep(delay, this.clientController.signal, call.signal))) {
-        return err(this.stopped(url, call.signal) ?? step.error)
+      const stop = await this.backOff(call, url, plan.next(step.retry), step.error)
+      if (stop !== undefined) {
+        return err(stop)
       }
       redirectUrl = undefined
       peerIndex = (peerIndex + 1) % peers.length
+    }
+  }
+
+  /**
+   * Wait before a call's next attempt.
+   * @param call the call
+   * @param url the URL of the failed attempt
+   * @param delayMs how long to wait, or undefined to give up
+   * @param error the attempt's failure
+   * @returns the error to give up with, or undefined to go on
+   */
+  private async backOff(
+    call: HttpCall,
+    url: string,
+    delayMs: number | undefined,
+    error: ClientError
+  ): Promise<ClientError | undefined> {
+    if (delayMs === undefined) {
+      return error
+    }
+    return (await sleep(delayMs, this.clientController.signal, call.signal))
+      ? undefined
+      : (this.stopped(url, call.signal) ?? error)
+  }
+
+  /**
+   * Record what an attempt says about the node it went to. Any answer, an HTTP error included, shows
+   * the node is up; a timeout or a failed connection shows it isn't; a cancelled attempt says
+   * nothing. A call that picks its own peers (a readiness check, discovery) doesn't count, since its
+   * timeout may be far shorter.
+   * @param call the call
+   * @param peer the peer the call is on
+   * @param redirectUrl where the attempt went instead, after a redirect
+   * @param step what the attempt led to
+   */
+  private recordHealth(
+    call: HttpCall,
+    peer: string,
+    redirectUrl: string | undefined,
+    step: AttemptStep<unknown>
+  ): void {
+    const node =
+      redirectUrl === undefined
+        ? peer
+        : this.peers.find((known) => originOf(known) === originOf(redirectUrl))
+    if (call.peers !== undefined || node === undefined) {
+      return
+    }
+    const error = step.kind === "failed" ? step.error : undefined
+    if (!ConnectionError.isError(error) || error.status !== undefined) {
+      this.peerHealth.answered(node)
+    } else if (error.reason === undefined || error.reason === "timeout") {
+      this.peerHealth.failed(node)
     }
   }
 
@@ -2030,7 +2137,7 @@ function executeResult(item: RqliteExecuteResultItem): ExecuteResult {
       time: item.time
     }
   }
-  const values = item.values ?? []
+  const values = decodeRows(item.values)
   return {
     lastInsertId: item.last_insert_id ?? 0,
     rowsAffected: item.rows_affected ?? values.length,
@@ -2039,12 +2146,31 @@ function executeResult(item: RqliteExecuteResultItem): ExecuteResult {
   }
 }
 
-/** Add `timings` to a request's query parameters when the client asks rqlite for timings. */
-function withTimings(
+/**
+ * Add the parameters that shape every data response: BLOBs as byte arrays, which tells them from
+ * text, and timings when the client asks for them.
+ */
+function withFormat(
   params: Record<string, string> | undefined,
   defaults: CallDefaults
-): Record<string, string> | undefined {
-  return defaults.timings === true ? { ...params, timings: "" } : params
+): Record<string, string> {
+  return { ...params, blob_array: "", ...(defaults.timings === true && { timings: "" }) }
+}
+
+/**
+ * Turn each BLOB in a result's rows, sent as an array of bytes, into a `Uint8Array`, in place.
+ * @param rows the rows as parsed
+ * @returns the same rows
+ */
+function decodeRows(rows: unknown[][] | undefined): SqlValue[][] {
+  for (const row of rows ?? []) {
+    for (const [i, cell] of row.entries()) {
+      if (Array.isArray(cell)) {
+        row[i] = Uint8Array.from(cell as number[])
+      }
+    }
+  }
+  return (rows ?? []) as SqlValue[][]
 }
 
 /** Build query parameters for execute requests. */
@@ -2066,18 +2192,18 @@ function buildExecuteParams(
   if (options.wait === true) {
     params.wait = ""
     // The server answers 408 before the client gives up, so a slow flush reads as one.
-    params.timeout = `${String(waitTimeoutMs(requestTimeoutMs))}ms`
+    params.timeout = `${String(serverTimeoutMs(requestTimeoutMs))}ms`
   }
   return Object.keys(params).length > 0 ? params : undefined
 }
 
 /**
- * The server-side wait for a queue flush: four fifths of the request timeout, so the server's 408
- * arrives before the client aborts.
+ * How long the server may take over a request (a queue flush, probing the cluster's nodes): four
+ * fifths of the request timeout, so its answer arrives before the client aborts.
  * @param requestTimeoutMs the request timeout
- * @returns the wait, in whole milliseconds, at least 1
+ * @returns the server's limit, in whole milliseconds, at least 1
  */
-function waitTimeoutMs(requestTimeoutMs: number): number {
+function serverTimeoutMs(requestTimeoutMs: number): number {
   return Math.max(1, Math.floor((requestTimeoutMs * 4) / 5))
 }
 
@@ -2228,7 +2354,7 @@ function parseQueryResponse(
       return ok({
         columns: item.columns ?? [],
         types: item.types ?? [],
-        values: item.values ?? [],
+        values: decodeRows(item.values),
         time: item.time
       })
     }),
@@ -2264,30 +2390,6 @@ function buildRequestParams(
   const params: Record<string, string> = options?.transaction === true ? { transaction: "" } : {}
   Object.assign(params, readParams(options, defaults))
   return Object.keys(params).length > 0 ? params : undefined
-}
-
-/**
- * Convert a statement to the shape rqlite reads, turning a {@link SqlStatement} object into
- * `[sql, ...params]`.
- * @param statement a batch statement
- * @returns the statement as sent
- */
-function toWire(statement: Statement): unknown {
-  if (isSqlStatement(statement)) {
-    return [statement.sql, ...(statement.params ?? [])]
-  }
-  // Anything else goes as given; rqlite rejects what it can't read.
-  return statement
-}
-
-/** Whether a value is a {@link SqlStatement} object. */
-function isSqlStatement(value: unknown): value is SqlStatement {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    !Array.isArray(value) &&
-    typeof (value as { sql?: unknown }).sql === "string"
-  )
 }
 
 /** Extract the SQL string from a statement, or undefined when it has none. */
@@ -2335,7 +2437,7 @@ function parseRequestResponse(
           type: "query",
           columns: item.columns ?? [],
           types: item.types ?? [],
-          values: item.values ?? [],
+          values: decodeRows(item.values),
           time: item.time
         })
       }
@@ -2420,6 +2522,16 @@ function resultItems<Item>(
 // =============================================================================
 // Nodes Response Parsing
 // =============================================================================
+
+/**
+ * The query parameters of a `/nodes` call. Without `timeout`, rqlite waits 30 seconds for a node
+ * that hangs.
+ * @param probeTimeoutMs how long the server waits for each node
+ * @returns the parameters
+ */
+function nodesParams(probeTimeoutMs: number): Record<string, string> {
+  return { timeout: `${String(probeTimeoutMs)}ms`, retries: "0" }
+}
 
 /** Raw node object from rqlite's `/nodes` endpoint. */
 type RqliteNodeItem = {
