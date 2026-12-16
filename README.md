@@ -24,9 +24,8 @@ dependencies — uses native `fetch`.
 - **Authentication** — HTTP basic auth, static or resolved on demand for rotating credentials
 - **TLS & mTLS** — HTTPS via native fetch; custom `fetch` injection for client certificates
 - **Cluster inspection** — node status, readiness, and cluster listing
-- **Result types** — `Result<T, E>` discriminated unions, no thrown exceptions
-- **Typed errors** — `ConnectionError`, `QueryError`, `AuthenticationError`, `ConfigError` with
-  `isError()` guards
+- **Typed errors** — every failure is thrown as a `ConnectionError`, `QueryError`,
+  `AuthenticationError` or `ConfigError`, with `isError()` guards
 - **Zero dependencies** — uses native `fetch`
 - **Cross-runtime** — Bun, Node.js 20+, Deno
 
@@ -51,10 +50,8 @@ await client.execute("INSERT INTO users(name) VALUES(?)", ["Alice"])
 
 // Query
 const result = await client.query("SELECT * FROM users")
-if (result.ok) {
-  console.log(result.value.columns) // ["id", "name"]
-  console.log(result.value.values) // [[1, "Alice"]]
-}
+console.log(result.columns) // ["id", "name"]
+console.log(result.values) // [[1, "Alice"]]
 ```
 
 ## Compatibility
@@ -74,8 +71,7 @@ The package is ESM-only. CommonJS code on Node.js loads it with `require()` from
 Use `serverVersion()` at runtime to check the connected server:
 
 ```ts
-const ver = await client.serverVersion()
-if (ver.ok) console.log(ver.value) // "v10.5.0"
+console.log(await client.serverVersion()) // "v10.7.1"
 ```
 
 ## Usage
@@ -220,10 +216,8 @@ const result = await client.execute("CREATE TABLE foo (id INTEGER PRIMARY KEY, n
 
 // Parameterised statement
 const insert = await client.execute("INSERT INTO foo(name) VALUES(?)", ["bar"])
-if (insert.ok) {
-  console.log(insert.value.lastInsertId) // 1
-  console.log(insert.value.rowsAffected) // 1
-}
+console.log(insert.lastInsertId) // 1
+console.log(insert.rowsAffected) // 1
 
 // Batch execute: each statement is a string, [sql, ...params], [sql, { name: value }]
 // or { sql, params }. With transaction: true a failure applies none of them.
@@ -238,9 +232,7 @@ const batch = await client.executeBatch(
 
 // Queue mode — returns once rqlite accepts the write, which it applies later
 const queued = await client.execute("INSERT INTO foo(name) VALUES(?)", ["queued"], { queue: true })
-if (queued.ok) {
-  console.log(queued.value.sequenceNumber) // "1653314298877648934"
-}
+console.log(queued.sequenceNumber) // "1653314298877648934"
 
 // Wait mode — block until the queue flushes this write; success doesn't mean the write succeeded
 await client.execute("INSERT INTO foo(name) VALUES(?)", ["waited"], { queue: true, wait: true })
@@ -248,7 +240,7 @@ await client.execute("INSERT INTO foo(name) VALUES(?)", ["waited"], { queue: tru
 
 A queued write returns `{ queued: true, sequenceNumber }`, one for a whole batch, and no row counts
 or IDs: rqlite hasn't run it yet, and only logs a statement that fails later. If a `wait` outlasts
-the server's limit, just under the request timeout, the write is still queued: the call returns a
+the server's limit, just under the request timeout, the write is still queued: the call throws a
 `QueryError` with `outcomeUnknown` set, so don't send it again blindly.
 
 A queued write can't be a transaction: rqlite ignores `transaction` on one, and batches its
@@ -259,7 +251,7 @@ when the statements must all apply or none.
 #### Partial Batches
 
 Without `transaction: true`, rqlite runs every statement in a batch and applies each one that
-succeeds. When any fails, the batch returns a `BatchError`, a `QueryError` with `failedIndex`, one
+succeeds. When any fails, the batch throws a `BatchError`, a `QueryError` with `failedIndex`, one
 outcome per statement in `results`, and `transaction`. Retry only the statements that failed:
 resending the whole batch applies the others twice. With `transaction: true` nothing is applied, and
 `results` marks the other statements as rolled back or not run.
@@ -267,12 +259,13 @@ resending the whole batch applies the others twice. With `transaction: true` not
 ```ts
 import { BatchError } from "@qualithm/rqlite-client"
 
-const result = await client.executeBatch(statements)
-if (!result.ok) {
-  const { error } = result
-  if (error instanceof BatchError && !error.transaction) {
-    const failed = statements.filter((_, i) => error.results[i]?.ok === false)
+try {
+  await client.executeBatch(statements)
+} catch (error) {
+  if (!(error instanceof BatchError) || error.transaction) {
+    throw error
   }
+  const failed = statements.filter((_, i) => error.results[i]?.ok === false)
 }
 ```
 
@@ -286,8 +279,8 @@ A write with a `RETURNING` clause comes back with its rows on `rows`, and `rowsA
 const claim = await client.execute("UPDATE job SET owner = ? WHERE owner IS NULL RETURNING id", [
   "worker-1"
 ])
-if (claim.ok && claim.value.rowsAffected > 0) {
-  console.log(claim.value.rows?.values) // [[42]]
+if (claim.rowsAffected > 0) {
+  console.log(claim.rows?.values) // [[42]]
 }
 ```
 
@@ -304,7 +297,7 @@ const client = createRqliteClient({ host: "localhost:4001", bigints: true })
 
 await client.execute("INSERT INTO event(id) VALUES(?)", [1653314298877648934n])
 const result = await client.query("SELECT id FROM event")
-// result.value.values → [[1653314298877648934n]]
+// result.values → [[1653314298877648934n]]
 ```
 
 #### Whole-Number Reals
@@ -326,24 +319,24 @@ back as a `Uint8Array`.
 ```ts
 await client.execute("INSERT INTO file(hash) VALUES(?)", [new Uint8Array([0, 1, 2, 255])])
 const result = await client.query("SELECT hash FROM file")
-// result.value.values → [[Uint8Array [0, 1, 2, 255]]]
+// result.values → [[Uint8Array [0, 1, 2, 255]]]
 ```
 
 #### Values That Can't Be Bound
 
 JSON has no NaN, infinity or `undefined`, and would carry each as NULL. A statement holding one, or
-a function or symbol, returns a `QueryError` naming the parameter before any request is sent. Pass
+a function or symbol, throws a `QueryError` naming the parameter before any request is sent. Pass
 `null` to bind NULL.
 
 #### Strings
 
 A string parameter must be well-formed UTF-16. One holding a lone surrogate, such as half of an
-emoji cut by `slice()`, returns a `QueryError` before any request is sent, since the server would
+emoji cut by `slice()`, throws a `QueryError` before any request is sent, since the server would
 store it as U+FFFD. Check a string with `isWellFormed()` or repair it with `toWellFormed()`.
 
 rqlite turns a string parameter shaped like a hex BLOB literal (`x'cafe'`, with any whitespace
 around it) into the bytes it spells, even for a TEXT column, and has no way to send it as text. The
-client returns a `QueryError` naming the parameter instead, so check for that when you bind text a
+client throws a `QueryError` naming the parameter instead, so check for that when you bind text a
 user typed. Pass a `Uint8Array` to store bytes, or set `allowHexBlobStrings: true` on the client if
 you rely on the conversion.
 
@@ -366,11 +359,9 @@ await client.query("SELECT id FROM token WHERE expires_at > datetime('now')")
 ```ts
 // Simple query
 const result = await client.query("SELECT * FROM foo")
-if (result.ok) {
-  console.log(result.value.columns) // ["id", "name"]
-  console.log(result.value.types) // ["integer", "text"]
-  console.log(result.value.values) // [[1, "bar"], [2, "baz"]]
-}
+console.log(result.columns) // ["id", "name"]
+console.log(result.types) // ["integer", "text"]
+console.log(result.values) // [[1, "bar"], [2, "baz"]]
 
 // Parameterised query (see Strings above for the one kind of text a parameter can't carry)
 const row = await client.query("SELECT * FROM foo WHERE id = ?", [1])
@@ -413,9 +404,7 @@ keyed objects when needed:
 import { toRows } from "@qualithm/rqlite-client"
 
 const result = await client.query("SELECT id, name FROM foo")
-if (result.ok) {
-  const rows = toRows<{ id: number; name: string }>(result.value) // [{ id: 1, name: "bar" }, ...]
-}
+const rows = toRows<{ id: number; name: string }>(result) // [{ id: 1, name: "bar" }, ...]
 ```
 
 Alias join columns that share a name (`SELECT a.id AS a_id, b.id AS b_id …`). SQLite reports bare
@@ -498,11 +487,9 @@ const results = await client.requestBatch([
   ["SELECT * FROM foo"]
 ])
 
-if (results.ok) {
-  for (const r of results.value) {
-    if (r.type === "execute") console.log(r.rowsAffected)
-    if (r.type === "query") console.log(r.columns, r.values)
-  }
+for (const r of results) {
+  if (r.type === "execute") console.log(r.rowsAffected)
+  if (r.type === "query") console.log(r.columns, r.values)
 }
 ```
 
@@ -529,14 +516,13 @@ await client.post("/db/query", [["SELECT 1"]], undefined, undefined, { idempoten
 
 ```ts
 // Readiness of the configured host alone: no failover, no retry, no redirect
-const ready = await client.ready()
-if (ready.ok && ready.value.ready) {
-  console.log(ready.value.url, "is ready")
+const { ready, url } = await client.ready()
+if (ready) {
+  console.log(url, "is ready")
 }
 
 // Whether the configured host is the leader, read from its Raft state the same way
-const leader = await client.isLeader()
-if (leader.ok) console.log(leader.value)
+const leads = await client.isLeader()
 
 // Check readiness without requiring a leader (useful during elections)
 await client.ready({ noleader: true })
@@ -546,11 +532,8 @@ await client.ready({ timeoutMs: 1_000 })
 
 // List cluster nodes
 // Voters only; pass { nonvoters: true } for read-only nodes too
-const nodes = await client.nodes()
-if (nodes.ok) {
-  for (const node of nodes.value) {
-    console.log(node.id, node.leader ? "(leader)" : "", node.apiAddr ?? node.error)
-  }
+for (const node of await client.nodes()) {
+  console.log(node.id, node.leader ? "(leader)" : "", node.apiAddr ?? node.error)
 }
 
 // The answering node probes the others first and reports one that hangs as unreachable, with its
@@ -592,9 +575,13 @@ When it is `false` nothing was applied, so the write is safe to send again. `req
 counts as a write, whatever its statements.
 
 ```ts
-const result = await client.execute("INSERT INTO foo(name) VALUES(?)", ["bar"])
-if (!result.ok && ConnectionError.isError(result.error)) {
-  if (result.error.outcomeUnknown) {
+try {
+  await client.execute("INSERT INTO foo(name) VALUES(?)", ["bar"])
+} catch (error) {
+  if (!ConnectionError.isError(error)) {
+    throw error
+  }
+  if (error.outcomeUnknown) {
     // check whether the row is there before trying again
   } else {
     // nothing was applied: safe to send again later
@@ -617,7 +604,7 @@ With the defaults and no redirect that is 20 seconds. To bound the whole call, p
 as `AbortSignal.timeout(5_000)`.
 
 A caller's `signal` and `destroy()` stop the call at once, with no retry and no further backoff.
-Each returns a `ConnectionError` whose `reason` says which:
+Each throws a `ConnectionError` whose `reason` says which:
 
 | `reason`      | `message`             | When                                                      |
 | ------------- | --------------------- | --------------------------------------------------------- |
@@ -626,10 +613,13 @@ Each returns a `ConnectionError` whose `reason` says which:
 | `"destroyed"` | `client is destroyed` | `destroy()` was called, before or during the call         |
 
 ```ts
-const result = await client.query("SELECT 1", undefined, { signal: AbortSignal.timeout(2_000) })
-
-if (!result.ok && ConnectionError.isError(result.error)) {
-  switch (result.error.reason) {
+try {
+  await client.query("SELECT 1", undefined, { signal: AbortSignal.timeout(2_000) })
+} catch (error) {
+  if (!ConnectionError.isError(error)) {
+    throw error
+  }
+  switch (error.reason) {
     case "aborted": // your own deadline or cancel: not a server problem
     case "destroyed": // shutting down
       break
@@ -645,31 +635,36 @@ A write stopped by any of the three after it was sent may still have been applie
 
 ### Error Handling
 
-All operations return `Result<T, RqliteClientError>` — no exceptions are thrown in normal operation.
-`RqliteClientError` is `ConnectionError | AuthenticationError | QueryError`; narrow it with
-`switch (error.tag)` or the static `isError()` guards, which match by tag as well as by class, so
-they keep working when two copies of the package are installed.
+A call returns its value, or throws a typed error: `ConnectionError`, `AuthenticationError` or
+`QueryError`, together `RqliteClientError`. Narrow one with the static `isError()` guards, which
+match by tag as well as by class, so they keep working when two copies of the package are installed.
+All of them extend `RqliteError`. The constructor throws a `ConfigError`.
 
 ```ts
 import { AuthenticationError, ConnectionError, QueryError } from "@qualithm/rqlite-client"
 
-const result = await client.query("SELECT * FROM foo")
-
-if (!result.ok) {
-  const error = result.error
-
-  // Type narrowing with static guards
+try {
+  await client.query("SELECT * FROM foo")
+} catch (error) {
   if (ConnectionError.isError(error)) {
     console.log("network issue:", error.message, error.url)
   } else if (QueryError.isError(error)) {
-    // outcomeUnknown: rqlite failed a whole write request, which may still have been applied
     // statementIndex: the failing statement in a batch, when rqlite reported it per statement
-    console.log("SQL error:", error.message, error.outcomeUnknown, error.statementIndex)
+    console.log("SQL error:", error.message, error.statementIndex)
   } else if (AuthenticationError.isError(error)) {
     console.log("auth failed:", error.message)
+  } else {
+    throw error
   }
 }
 ```
+
+#### Moving from 0.9
+
+Up to 0.9 every method returned a `Result`. `if (result.ok)` blocks become plain code on the
+returned value, `if (!result.ok)` blocks become `catch`, and `Result`, `ok`, `err`, `isOk` and
+`isErr` are no longer exported. In tests, a mock's `on()` responder returns the value or throws the
+error, and `setError()` takes the error itself.
 
 ### Testing with the Mock Client
 
@@ -682,7 +677,7 @@ instead of casting a hand-built fake to `RqliteClient`. The mock has every publi
 records each call with its options.
 
 ```ts
-import { ConnectionError, err, ok, type RqliteClientLike } from "@qualithm/rqlite-client"
+import { ConnectionError, type RqliteClientLike } from "@qualithm/rqlite-client"
 import { createMockClient, testFixtures } from "@qualithm/rqlite-client/testing"
 
 async function loadUser(db: RqliteClientLike, id: number) {
@@ -693,16 +688,19 @@ const mock = createMockClient()
 mock.setQueryResult(testFixtures.queryResult)
 
 const result = await loadUser(mock.client, 1)
-// result.ok → true
+// result.values → the fixture's rows
 // mock.calls → [{ method: "query", sql: "SELECT …", params: [1], options: { level: "linearizable" } }]
 
 // Script a sequence: n counts this method's calls from 1.
-mock.on("query", (_call, n) =>
-  n <= 2 ? err(new ConnectionError("down")) : ok(testFixtures.queryResult)
-)
+mock.on("query", (_call, n) => {
+  if (n <= 2) {
+    throw new ConnectionError("down")
+  }
+  return testFixtures.queryResult
+})
 
 // Or fail every method until clearError().
-mock.setError(err(new ConnectionError("down")))
+mock.setError(new ConnectionError("down"))
 ```
 
 ## API Reference
@@ -726,7 +724,7 @@ See the [`examples/`](examples/README.md) directory for runnable examples:
 | [`authentication.ts`](examples/authentication.ts)         | Basic auth and TLS                                                  |
 | [`mtls.ts`](examples/mtls.ts)                             | Custom fetch injection for mTLS                                     |
 | [`cluster-failover.ts`](examples/cluster-failover.ts)     | Leader redirect, multi-host seeds, cluster discovery, health checks |
-| [`error-handling.ts`](examples/error-handling.ts)         | Result-based error handling and type narrowing                      |
+| [`error-handling.ts`](examples/error-handling.ts)         | Typed errors: narrowing, retry safety and exhaustive matching       |
 | [`pagination.ts`](examples/pagination.ts)                 | Paginated queries and `toRows` result conversion                    |
 | [`consistency-levels.ts`](examples/consistency-levels.ts) | Read consistency and freshness options                              |
 | [`client-lifecycle.ts`](examples/client-lifecycle.ts)     | Abort signals, `destroy()`, and server version                      |

@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { RqliteClient } from "../../client"
 import { AuthenticationError, QueryError } from "../../errors"
-import { isErr, isOk } from "../../result"
 import { getFixture, mockFetchSequence, mockFetchWithFixture } from "../fixtures"
+import { isErr, isOk, settle } from "../settle"
 
 // =============================================================================
 // Helpers
@@ -34,7 +34,7 @@ describe("fixture-based tests", () => {
       mockFetchWithFixture("execute", "createTable")
       const client = createClient()
 
-      const result = await client.execute("CREATE TABLE foo (id INTEGER PRIMARY KEY)")
+      const result = await settle(client.execute("CREATE TABLE foo (id INTEGER PRIMARY KEY)"))
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -46,7 +46,7 @@ describe("fixture-based tests", () => {
       mockFetchWithFixture("execute", "insertRow")
       const client = createClient()
 
-      const result = await client.execute("INSERT INTO foo VALUES(?, ?)", [1, "bar"])
+      const result = await settle(client.execute("INSERT INTO foo VALUES(?, ?)", [1, "bar"]))
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -59,10 +59,12 @@ describe("fixture-based tests", () => {
       mockFetchWithFixture("execute", "insertBatch")
       const client = createClient()
 
-      const result = await client.executeBatch([
-        ["INSERT INTO foo VALUES(?, ?)", 2, "baz"],
-        ["INSERT INTO foo VALUES(?, ?)", 3, "qux"]
-      ])
+      const result = await settle(
+        client.executeBatch([
+          ["INSERT INTO foo VALUES(?, ?)", 2, "baz"],
+          ["INSERT INTO foo VALUES(?, ?)", 3, "qux"]
+        ])
+      )
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -76,7 +78,7 @@ describe("fixture-based tests", () => {
       mockFetchWithFixture("execute", "sqlError")
       const client = createClient()
 
-      const result = await client.execute("INVALID SQL")
+      const result = await settle(client.execute("INVALID SQL"))
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -91,7 +93,7 @@ describe("fixture-based tests", () => {
       mockFetchWithFixture("query", "selectRows")
       const client = createClient()
 
-      const result = await client.query("SELECT * FROM users")
+      const result = await settle(client.query("SELECT * FROM users"))
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -105,7 +107,7 @@ describe("fixture-based tests", () => {
       mockFetchWithFixture("query", "selectCount")
       const client = createClient()
 
-      const result = await client.query("SELECT COUNT(*) FROM users")
+      const result = await settle(client.query("SELECT COUNT(*) FROM users"))
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -117,7 +119,7 @@ describe("fixture-based tests", () => {
       mockFetchWithFixture("query", "emptyResult")
       const client = createClient()
 
-      const result = await client.query("SELECT * FROM users WHERE id = -1")
+      const result = await settle(client.query("SELECT * FROM users WHERE id = -1"))
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -132,7 +134,7 @@ describe("fixture-based tests", () => {
       mockFetchWithFixture("errors", "unauthorized")
       const client = createClient({ maxRetries: 0 })
 
-      const result = await client.query("SELECT 1")
+      const result = await settle(client.query("SELECT 1"))
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -144,7 +146,7 @@ describe("fixture-based tests", () => {
       mockFetchWithFixture("errors", "forbidden")
       const client = createClient({ maxRetries: 0 })
 
-      const result = await client.query("SELECT 1")
+      const result = await settle(client.query("SELECT 1"))
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -163,7 +165,7 @@ describe("fixture-based tests", () => {
       ])
       const client = createClient({ hosts: ["leader-node:4001"] })
 
-      const result = await client.execute("INSERT INTO foo VALUES(1)")
+      const result = await settle(client.execute("INSERT INTO foo VALUES(1)"))
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {

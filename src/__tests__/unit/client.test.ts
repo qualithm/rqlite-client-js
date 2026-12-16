@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { createRqliteClient, RqliteClient } from "../../client"
 import { AuthenticationError, ConnectionError } from "../../errors"
-import { isErr, isOk } from "../../result"
+import { isErr, isOk, settle } from "../settle"
 
 // =============================================================================
 // Helpers
@@ -71,7 +71,7 @@ describe("RqliteClient", () => {
     it("builds HTTP base URL without TLS", () => {
       const fetchMock = mockFetch({ ok: true, status: 200 })
       const client = new RqliteClient({ host: "localhost:4001" })
-      void client.get("/status")
+      void settle(client.get("/status"))
       expect(fetchMock).toHaveBeenCalledWith(
         expect.stringContaining("http://localhost:4001/status"),
         expect.any(Object)
@@ -81,7 +81,7 @@ describe("RqliteClient", () => {
     it("builds HTTPS base URL with TLS", () => {
       const fetchMock = mockFetch({ ok: true, status: 200 })
       const client = new RqliteClient({ host: "localhost:4001", tls: true })
-      void client.get("/status")
+      void settle(client.get("/status"))
       expect(fetchMock).toHaveBeenCalledWith(
         expect.stringContaining("https://localhost:4001/status"),
         expect.any(Object)
@@ -100,11 +100,11 @@ describe("RqliteClient", () => {
       })
 
     const calls: [string, (client: RqliteClient) => Promise<unknown>][] = [
-      ["execute", async (client) => client.execute("INSERT INTO t VALUES(1)")],
-      ["query", async (client) => client.query("SELECT 1")],
+      ["execute", async (client) => settle(client.execute("INSERT INTO t VALUES(1)"))],
+      ["query", async (client) => settle(client.query("SELECT 1"))],
       [
         "requestBatch",
-        async (client) => client.requestBatch([["SELECT 1"], ["INSERT INTO t VALUES(1)"]])
+        async (client) => settle(client.requestBatch([["SELECT 1"], ["INSERT INTO t VALUES(1)"]]))
       ]
     ]
     const bodies = [
@@ -117,7 +117,7 @@ describe("RqliteClient", () => {
     ]
 
     for (const [name, call] of calls) {
-      it.each(bodies)(`${name} returns a ConnectionError for %s`, async (body) => {
+      it.each(bodies)(`${name} rejects with a ConnectionError for %s`, async (body) => {
         const result = (await call(clientReturning(body))) as { ok: boolean; error?: unknown }
         expect(result.ok).toBe(false)
         expect(result.error).toBeInstanceOf(ConnectionError)
@@ -125,26 +125,28 @@ describe("RqliteClient", () => {
     }
 
     it('reports {"results":"abc"} from execute as malformed, not as a write', async () => {
-      const result = await clientReturning('{"results":"abc"}').execute("INSERT INTO t VALUES(1)")
+      const result = await settle(
+        clientReturning('{"results":"abc"}').execute("INSERT INTO t VALUES(1)")
+      )
       expect(isErr(result) && result.error.message).toBe("malformed execute response")
     })
 
     it.each(["null", '{"a":null}', '{"a":{"api_addr":1,"reachable":true}}', "[]"])(
       "nodes returns a ConnectionError for %s",
       async (body) => {
-        const result = await clientReturning(body).nodes()
+        const result = await settle(clientReturning(body).nodes())
         expect(isErr(result) && result.error.message).toBe("malformed nodes response")
       }
     )
 
-    it("never throws on arbitrary JSON", async () => {
+    it("fails only with a typed error on arbitrary JSON", async () => {
       await fc.assert(
         fc.asyncProperty(fc.json(), async (body) => {
           const client = clientReturning(body)
           for (const [, call] of calls) {
             await call(client)
           }
-          await client.nodes()
+          await settle(client.nodes())
         }),
         { numRuns: 200 }
       )
@@ -183,7 +185,7 @@ describe("RqliteClient", () => {
 
     it("refuses a 200 body past the cap without reading all of it", async () => {
       const { response, pulled } = streamed(1024 * 1024)
-      const result = await clientFor(response, 4096).status()
+      const result = await settle(clientFor(response, 4096).status())
 
       expect(isErr(result)).toBe(true)
       if (isErr(result)) {
@@ -195,21 +197,21 @@ describe("RqliteClient", () => {
 
     it("refuses a body whose Content-Length is past the cap before reading it", async () => {
       const response = new Response("{}", { headers: { "content-length": "999999" } })
-      const result = await clientFor(response, 4096).status()
+      const result = await settle(clientFor(response, 4096).status())
 
       expect(isErr(result) && result.error.message).toBe("response too large")
     })
 
     it("reads a body within the cap", async () => {
       const response = new Response(JSON.stringify({ store: { ready: true } }))
-      const result = await clientFor(response, 4096).status()
+      const result = await settle(clientFor(response, 4096).status())
 
       expect(isOk(result) && result.value).toEqual({ store: { ready: true } })
     })
 
     it("keeps a non-2xx body out of the message and truncates it on a separate field", async () => {
       const { response } = streamed(1024 * 1024, 502)
-      const result = await clientFor(response).status()
+      const result = await settle(clientFor(response).status())
 
       expect(isErr(result)).toBe(true)
       if (isErr(result) && result.error instanceof ConnectionError) {
@@ -219,7 +221,7 @@ describe("RqliteClient", () => {
     })
 
     it("leaves body unset for an empty non-2xx response", async () => {
-      const result = await clientFor(new Response("", { status: 500 })).status()
+      const result = await settle(clientFor(new Response("", { status: 500 })).status())
 
       expect(isErr(result) && result.error instanceof ConnectionError && result.error.body).toBe(
         undefined
@@ -228,7 +230,7 @@ describe("RqliteClient", () => {
 
     it("reads readiness from the status alone, whatever the body's size", async () => {
       const { response } = streamed(1024 * 1024)
-      const result = await clientFor(response, 4096).ready()
+      const result = await settle(clientFor(response, 4096).ready())
 
       expect(isOk(result) && result.value.ready).toBe(true)
     })
@@ -248,7 +250,7 @@ describe("RqliteClient", () => {
         fetch: fetchMock
       })
 
-      const result = await client.status()
+      const result = await settle(client.status())
 
       expect(isErr(result) && result.error instanceof ConnectionError && result.error.body).toBe(
         "y".repeat(256)
@@ -275,8 +277,8 @@ describe("RqliteClient", () => {
         clusterDiscovery: false
       })
 
-      const got = await client.get(path)
-      const posted = await client.post(path, ["SELECT 1"])
+      const got = await settle(client.get(path))
+      const posted = await settle(client.post(path, ["SELECT 1"]))
 
       for (const result of [got, posted]) {
         expect(isErr(result)).toBe(true)
@@ -292,8 +294,8 @@ describe("RqliteClient", () => {
       const fetchMock = mockFetch({ ok: true, status: 200, data: { results: [] } })
       const client = new RqliteClient({ host: "localhost:4001", clusterDiscovery: false })
 
-      expect(isOk(await client.get("/status", { pretty: "true" }))).toBe(true)
-      expect(isOk(await client.post("/db/execute", ["SELECT 1"]))).toBe(true)
+      expect(isOk(await settle(client.get("/status", { pretty: "true" })))).toBe(true)
+      expect(isOk(await settle(client.post("/db/execute", ["SELECT 1"])))).toBe(true)
 
       expect(fetchMock).toHaveBeenCalledWith(
         "http://localhost:4001/status?pretty=true",
@@ -319,7 +321,7 @@ describe("RqliteClient", () => {
         clusterDiscovery: false
       })
 
-      await client.get("/status")
+      await settle(client.get("/status"))
 
       expect(customFetch).toHaveBeenCalledTimes(1)
       expect(customFetch).toHaveBeenCalledWith(
@@ -341,7 +343,7 @@ describe("RqliteClient", () => {
         clusterDiscovery: false
       })
 
-      await client.get("/status")
+      await settle(client.get("/status"))
 
       expect(seen).toEqual([["GET", expect.stringContaining("http://localhost:4001/status")]])
     })
@@ -361,7 +363,7 @@ describe("RqliteClient", () => {
         fetch: customFetch
       })
 
-      await client.execute("INSERT INTO foo VALUES(1)")
+      await settle(client.execute("INSERT INTO foo VALUES(1)"))
 
       const opts = (customFetch as unknown as ReturnType<typeof vi.fn>).mock.calls[0]?.[1]
       expect(opts?.headers?.Authorization).toBe(`Basic ${btoa("admin:secret")}`)
@@ -373,7 +375,7 @@ describe("RqliteClient", () => {
       const globalFetchMock = mockFetch({ ok: true, status: 200 })
       const client = new RqliteClient({ host: "localhost:4001", clusterDiscovery: false })
 
-      await client.get("/status")
+      await settle(client.get("/status"))
 
       expect(globalFetchMock).toHaveBeenCalledTimes(1)
     })
@@ -387,7 +389,7 @@ describe("RqliteClient", () => {
         auth: { username: "admin", password: "secret" }
       })
 
-      await client.get("/status")
+      await settle(client.get("/status"))
 
       const headers = fetchMock.mock.calls[0]?.[1]?.headers as Record<string, string>
       expect(headers.Authorization).toBe(`Basic ${btoa("admin:secret")}`)
@@ -397,17 +399,17 @@ describe("RqliteClient", () => {
       const fetchMock = mockFetch({ ok: true, status: 200 })
       const client = new RqliteClient({ host: "localhost:4001" })
 
-      await client.get("/status")
+      await settle(client.get("/status"))
 
       const headers = fetchMock.mock.calls[0]?.[1]?.headers as Record<string, string>
       expect(headers.Authorization).toBeUndefined()
     })
 
-    it("returns AuthenticationError on 401", async () => {
+    it("rejects with AuthenticationError on 401", async () => {
       mockFetch({ ok: false, status: 401 })
       const client = new RqliteClient({ host: "localhost:4001" })
 
-      const result = await client.get("/status")
+      const result = await settle(client.get("/status"))
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -416,11 +418,11 @@ describe("RqliteClient", () => {
       }
     })
 
-    it("returns AuthenticationError on 403", async () => {
+    it("rejects with AuthenticationError on 403", async () => {
       mockFetch({ ok: false, status: 403 })
       const client = new RqliteClient({ host: "localhost:4001" })
 
-      const result = await client.get("/status")
+      const result = await settle(client.get("/status"))
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -448,7 +450,7 @@ describe("RqliteClient", () => {
         clusterDiscovery: false
       })
 
-      await client.get("/status")
+      await settle(client.get("/status"))
 
       expect(authOf(fetchMock, 0)).toBe(basic("admin", "secret"))
     })
@@ -461,7 +463,7 @@ describe("RqliteClient", () => {
         clusterDiscovery: false
       })
 
-      await client.get("/status")
+      await settle(client.get("/status"))
 
       expect(authOf(fetchMock, 0)).toBe(basic("async", "pw"))
     })
@@ -475,7 +477,7 @@ describe("RqliteClient", () => {
         clusterDiscovery: false
       })
 
-      await client.get("/status")
+      await settle(client.get("/status"))
 
       expect(authOf(fetchMock, 0)).toBe(basic("rotated", "new"))
     })
@@ -489,9 +491,9 @@ describe("RqliteClient", () => {
         clusterDiscovery: false
       })
 
-      await client.get("/status")
-      await client.get("/status")
-      await client.get("/status")
+      await settle(client.get("/status"))
+      await settle(client.get("/status"))
+      await settle(client.get("/status"))
 
       expect(provider).toHaveBeenCalledTimes(1)
     })
@@ -511,7 +513,7 @@ describe("RqliteClient", () => {
         clusterDiscovery: false
       })
 
-      const result = await client.get("/status")
+      const result = await settle(client.get("/status"))
 
       expect(isOk(result)).toBe(true)
       expect(provider).toHaveBeenCalledTimes(2)
@@ -530,7 +532,7 @@ describe("RqliteClient", () => {
         clusterDiscovery: false
       })
 
-      const result = await client.get("/status")
+      const result = await settle(client.get("/status"))
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -549,7 +551,7 @@ describe("RqliteClient", () => {
         clusterDiscovery: false
       })
 
-      const result = await client.get("/status")
+      const result = await settle(client.get("/status"))
 
       expect(isErr(result)).toBe(true)
       expect(fetchMock).toHaveBeenCalledTimes(1)
@@ -570,7 +572,7 @@ describe("RqliteClient", () => {
         clusterDiscovery: false
       })
 
-      await Promise.all([client.get("/status"), client.get("/status")])
+      await Promise.all([settle(client.get("/status")), settle(client.get("/status"))])
 
       // One initial resolve plus one shared refresh, not one refresh per rejected request.
       expect(provider).toHaveBeenCalledTimes(2)
@@ -584,7 +586,7 @@ describe("RqliteClient", () => {
         clusterDiscovery: false
       })
 
-      await client.get("/status")
+      await settle(client.get("/status"))
 
       expect(authOf(fetchMock, 0)).toBe(basic("admin", "secret"))
     })
@@ -604,7 +606,7 @@ describe("RqliteClient", () => {
         clusterDiscovery: false
       })
 
-      const result = await client.ready()
+      const result = await settle(client.ready())
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -613,7 +615,7 @@ describe("RqliteClient", () => {
       expect(authOf(fetchMock, 1)).toBe(basic("admin", "new"))
     })
 
-    it("returns AuthenticationError from a text endpoint when the refresh does not help", async () => {
+    it("rejects with AuthenticationError from a text endpoint when the refresh does not help", async () => {
       mockFetchSequence([
         { ok: false, status: 401 },
         { ok: false, status: 401 }
@@ -624,7 +626,7 @@ describe("RqliteClient", () => {
         clusterDiscovery: false
       })
 
-      const result = await client.ready()
+      const result = await settle(client.ready())
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -640,7 +642,7 @@ describe("RqliteClient", () => {
         clusterDiscovery: true
       })
 
-      await client.get("/status")
+      await settle(client.get("/status"))
       await vi.advanceTimersByTimeAsync(0)
 
       const discovery = fetchMock.mock.calls.find(([url]) => String(url).includes("/nodes"))
@@ -655,7 +657,7 @@ describe("RqliteClient", () => {
       mockFetch({ ok: true, status: 200, data })
       const client = new RqliteClient({ host: "localhost:4001" })
 
-      const result = await client.get("/status")
+      const result = await settle(client.get("/status"))
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -667,7 +669,7 @@ describe("RqliteClient", () => {
       const fetchMock = mockFetch({ ok: true, status: 200 })
       const client = new RqliteClient({ host: "localhost:4001" })
 
-      await client.get("/status", { ver: "2" })
+      await settle(client.get("/status", { ver: "2" }))
 
       const url = fetchMock.mock.calls[0]?.[0] as string
       expect(url).toContain("ver=2")
@@ -680,7 +682,7 @@ describe("RqliteClient", () => {
       const client = new RqliteClient({ host: "localhost:4001" })
       const body = [["INSERT INTO foo VALUES(?)", 1]]
 
-      await client.post("/db/execute", body)
+      await settle(client.post("/db/execute", body))
 
       const opts = fetchMock.mock.calls[0]?.[1]
       expect(opts?.method).toBe("POST")
@@ -693,7 +695,7 @@ describe("RqliteClient", () => {
       mockFetch({ ok: true, status: 200, data: responseData })
       const client = new RqliteClient({ host: "localhost:4001" })
 
-      const result = await client.post("/db/execute", [])
+      const result = await settle(client.post("/db/execute", []))
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -703,11 +705,11 @@ describe("RqliteClient", () => {
   })
 
   describe("error handling", () => {
-    it("returns ConnectionError on HTTP error", async () => {
+    it("rejects with ConnectionError on HTTP error", async () => {
       mockFetch({ ok: false, status: 500, text: "internal server error" })
       const client = new RqliteClient({ host: "localhost:4001" })
 
-      const result = await client.get("/status")
+      const result = await settle(client.get("/status"))
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -716,11 +718,11 @@ describe("RqliteClient", () => {
       }
     })
 
-    it("returns ConnectionError on network error", async () => {
+    it("rejects with ConnectionError on network error", async () => {
       vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("fetch failed")))
       const client = new RqliteClient({ host: "localhost:4001", maxRetries: 0 })
 
-      const result = await client.get("/status")
+      const result = await settle(client.get("/status"))
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -729,7 +731,7 @@ describe("RqliteClient", () => {
       }
     })
 
-    it("returns ConnectionError on timeout", async () => {
+    it("rejects with ConnectionError on timeout", async () => {
       vi.stubGlobal(
         "fetch",
         vi.fn().mockImplementation(async (_url: string, init: RequestInit) => {
@@ -742,7 +744,7 @@ describe("RqliteClient", () => {
       )
       const client = new RqliteClient({ host: "localhost:4001", timeoutMs: 100, maxRetries: 0 })
 
-      const resultPromise = client.get("/status")
+      const resultPromise = settle(client.get("/status"))
       await vi.advanceTimersByTimeAsync(150)
       const result = await resultPromise
 
@@ -753,7 +755,7 @@ describe("RqliteClient", () => {
       }
     })
 
-    it("returns ConnectionError on invalid JSON response", async () => {
+    it("rejects with ConnectionError on invalid JSON response", async () => {
       const fetchMock = vi.fn().mockResolvedValue({
         ok: true,
         status: 200,
@@ -763,7 +765,7 @@ describe("RqliteClient", () => {
       vi.stubGlobal("fetch", fetchMock)
       const client = new RqliteClient({ host: "localhost:4001" })
 
-      const result = await client.get("/status")
+      const result = await settle(client.get("/status"))
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -778,7 +780,7 @@ describe("RqliteClient", () => {
       const fetchMock = mockFetch({ ok: true, status: 200 })
       const client = new RqliteClient({ host: "localhost:4001" })
 
-      void client.get("/status")
+      void settle(client.get("/status"))
 
       expect(fetchMock).toHaveBeenCalledWith(
         expect.any(String),
@@ -799,7 +801,7 @@ describe("RqliteClient", () => {
       )
       const client = new RqliteClient({ host: "localhost:4001", timeoutMs: 50, maxRetries: 0 })
 
-      const resultPromise = client.get("/status")
+      const resultPromise = settle(client.get("/status"))
       await vi.advanceTimersByTimeAsync(60)
       const result = await resultPromise
 
@@ -832,7 +834,7 @@ describe("unexpected fetch errors", () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("some unknown error")))
     const client = new RqliteClient({ host: "localhost:4001", maxRetries: 0 })
 
-    const result = await client.get("/status")
+    const result = await settle(client.get("/status"))
 
     expect(isErr(result)).toBe(true)
     if (!result.ok) {
@@ -845,7 +847,7 @@ describe("unexpected fetch errors", () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue("string error"))
     const client = new RqliteClient({ host: "localhost:4001", maxRetries: 0 })
 
-    const result = await client.get("/status")
+    const result = await settle(client.get("/status"))
 
     expect(isErr(result)).toBe(true)
     if (!result.ok) {

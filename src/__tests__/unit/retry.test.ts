@@ -4,6 +4,7 @@ import { RqliteClient } from "../../client"
 import { ConfigError, ConnectionError, type RqliteClientError } from "../../errors"
 import type { Result } from "../../result"
 import type { RqliteConfig } from "../../types"
+import { settle } from "../settle"
 
 // qualithm/pm#5347: a leader election is waited out, and a write is resent only when nothing was
 // applied.
@@ -33,7 +34,7 @@ function respondWith(...responses: (() => Response)[]): ReturnType<typeof vi.fn>
 }
 
 /** Run a call to its end under fake timers, and report how long it took. */
-async function settle<T>(pending: Promise<T>): Promise<{ result: T; elapsedMs: number }> {
+async function timed<T>(pending: Promise<T>): Promise<{ result: T; elapsedMs: number }> {
   const started = Date.now()
   let done: { result: T; elapsedMs: number } | undefined
   void pending.then((result) => {
@@ -65,7 +66,7 @@ describe("no leader", () => {
   it("retries a read on the next peer after a backoff", async () => {
     const fetchMock = respondWith(noLeader, () => new Response(ROWS))
 
-    const { result, elapsedMs } = await settle(createClient().query("SELECT 1"))
+    const { result, elapsedMs } = await timed(settle(createClient().query("SELECT 1")))
 
     expect(result.ok).toBe(true)
     expect(elapsedMs).toBeGreaterThanOrEqual(50)
@@ -75,7 +76,7 @@ describe("no leader", () => {
   it("retries a write, which rqlite didn't apply", async () => {
     const fetchMock = respondWith(noLeader, () => new Response(WRITTEN))
 
-    const { result } = await settle(createClient().execute("DELETE FROM t"))
+    const { result } = await timed(settle(createClient().execute("DELETE FROM t")))
 
     expect(result.ok).toBe(true)
     expect(fetchMock).toHaveBeenCalledTimes(2)
@@ -87,17 +88,17 @@ describe("no leader", () => {
       Date.now() - started < 2_000 ? noLeader() : new Response(WRITTEN)
     )
 
-    const { result } = await settle(createClient({ maxRetries: 1 }).execute("DELETE FROM t"))
+    const { result } = await timed(settle(createClient({ maxRetries: 1 }).execute("DELETE FROM t")))
 
     expect(result.ok).toBe(true)
     expect(fetchMock.mock.calls.length).toBeGreaterThan(2)
   })
 
-  it("returns the last error when retryBudgetMs runs out", async () => {
+  it("rejects with the last error when retryBudgetMs runs out", async () => {
     respondWith(noLeader)
 
-    const { result, elapsedMs } = await settle(
-      createClient({ retryBudgetMs: 1_500 }).query("SELECT 1")
+    const { result, elapsedMs } = await timed(
+      settle(createClient({ retryBudgetMs: 1_500 }).query("SELECT 1"))
     )
 
     const error = connectionError(result)
@@ -110,7 +111,7 @@ describe("no leader", () => {
   it.each([{ maxRetries: 0 }, { retryBudgetMs: 0 }])("doesn't retry with %o", async (config) => {
     const fetchMock = respondWith(noLeader)
 
-    const { result } = await settle(createClient(config).query("SELECT 1"))
+    const { result } = await timed(settle(createClient(config).query("SELECT 1")))
 
     expect(connectionError(result).status).toBe(503)
     expect(fetchMock).toHaveBeenCalledTimes(1)
@@ -127,7 +128,7 @@ describe("other HTTP errors", () => {
   ])("doesn't resend a write after a %i %j", async (status, body) => {
     const fetchMock = respondWith(() => new Response(body, { status }))
 
-    const { result } = await settle(createClient().execute("DELETE FROM t"))
+    const { result } = await timed(settle(createClient().execute("DELETE FROM t")))
 
     expect(connectionError(result).status).toBe(status)
     expect(fetchMock).toHaveBeenCalledTimes(1)
@@ -136,7 +137,7 @@ describe("other HTTP errors", () => {
   it.each([502, 503, 504])("retries a read after a %i, up to maxRetries", async (status) => {
     const fetchMock = respondWith(() => new Response("", { status }))
 
-    const { result } = await settle(createClient({ maxRetries: 2 }).query("SELECT 1"))
+    const { result } = await timed(settle(createClient({ maxRetries: 2 }).query("SELECT 1")))
 
     expect(connectionError(result).status).toBe(status)
     expect(fetchMock).toHaveBeenCalledTimes(3)
@@ -145,7 +146,7 @@ describe("other HTTP errors", () => {
   it.each([400, 404, 500])("doesn't retry a read after a %i", async (status) => {
     const fetchMock = respondWith(() => new Response("", { status }))
 
-    await settle(createClient().query("SELECT 1"))
+    await timed(settle(createClient().query("SELECT 1")))
 
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
@@ -163,8 +164,8 @@ describe("retry budget", () => {
     )
     vi.stubGlobal("fetch", fetchMock)
 
-    const { result, elapsedMs } = await settle(
-      createClient({ timeoutMs: 100, maxRetries: 2 }).query("SELECT 1")
+    const { result, elapsedMs } = await timed(
+      settle(createClient({ timeoutMs: 100, maxRetries: 2 }).query("SELECT 1"))
     )
 
     expect(connectionError(result).reason).toBe("timeout")
@@ -183,8 +184,8 @@ describe("retry budget", () => {
     )
     vi.stubGlobal("fetch", fetchMock)
 
-    const { result, elapsedMs } = await settle(
-      createClient({ timeoutMs: 1_000, retryBudgetMs: 400 }).query("SELECT 1")
+    const { result, elapsedMs } = await timed(
+      settle(createClient({ timeoutMs: 1_000, retryBudgetMs: 400 }).query("SELECT 1"))
     )
 
     expect(connectionError(result).reason).toBe("timeout")

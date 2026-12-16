@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { RqliteClient } from "../../client"
+import { settle } from "../settle"
 
 // qualithm/pm#4905: every request releases its timeout timer and the abort listeners it links to
 // the client's and the caller's signals, on every path through request().
@@ -100,12 +101,12 @@ describe("request lifecycle", () => {
       authProvider: () => ({ username: "u", password: String(++password) })
     })
 
-    expect((await client.query("SELECT 1")).ok).toBe(true)
-    expect((await client.query("SELECT 1")).ok).toBe(true)
-    expect((await client.query("SELECT 1")).ok).toBe(true)
-    expect((await client.query("SELECT 1")).ok).toBe(true)
+    expect((await settle(client.query("SELECT 1"))).ok).toBe(true)
+    expect((await settle(client.query("SELECT 1"))).ok).toBe(true)
+    expect((await settle(client.query("SELECT 1"))).ok).toBe(true)
+    expect((await settle(client.query("SELECT 1"))).ok).toBe(true)
     const caller = new AbortController()
-    const aborted = client.query("SELECT 1", undefined, { signal: caller.signal })
+    const aborted = settle(client.query("SELECT 1", undefined, { signal: caller.signal }))
     await vi.waitFor(() => {
       expect(fetchMock).toHaveBeenCalledTimes(8)
     })

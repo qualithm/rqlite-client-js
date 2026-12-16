@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 
 import { RqliteClient } from "../../client"
 import { ConnectionError, QueryError, RqliteError } from "../../errors"
-import { isErr, isOk } from "../../result"
+import { isErr, isOk, settle } from "../settle"
 import { type ClusterNode, RqliteCluster } from "./harness"
 
 const NODES: ClusterNode[] = ["rqlite-node-1", "rqlite-node-2", "rqlite-node-3"]
@@ -34,8 +34,8 @@ beforeAll(async () => {
   leader = await cluster.leader(NODES)
   followers = NODES.filter((node) => node !== leader)
 
-  const setup = await clientFor(leader).execute(
-    "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)"
+  const setup = await settle(
+    clientFor(leader).execute("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)")
   )
   expect(isOk(setup)).toBe(true)
 }, 120_000)
@@ -46,15 +46,15 @@ afterAll(() => {
 
 describe("rqlite cluster", () => {
   it("forwards a write sent to a follower to the leader", async () => {
-    const result = await clientFor(followers[0]).execute("INSERT INTO items(name) VALUES(?)", [
-      "forwarded"
-    ])
+    const result = await settle(
+      clientFor(followers[0]).execute("INSERT INTO items(name) VALUES(?)", ["forwarded"])
+    )
 
     expect(isOk(result)).toBe(true)
-    const read = await clientFor(leader).query(
-      "SELECT COUNT(*) FROM items WHERE name = 'forwarded'",
-      undefined,
-      { level: "strong" }
+    const read = await settle(
+      clientFor(leader).query("SELECT COUNT(*) FROM items WHERE name = 'forwarded'", undefined, {
+        level: "strong"
+      })
     )
     expect(isOk(read)).toBe(true)
     if (read.ok) {
@@ -63,16 +63,18 @@ describe("rqlite cluster", () => {
   })
 
   it("applies a queued write once the flush it waited for is done", async () => {
-    const result = await clientFor(followers[0]).executeBatch(
-      [["INSERT INTO items(name) VALUES(?)", "queued"]],
-      { queue: true, wait: true }
+    const result = await settle(
+      clientFor(followers[0]).executeBatch([["INSERT INTO items(name) VALUES(?)", "queued"]], {
+        queue: true,
+        wait: true
+      })
     )
     expect(isOk(result)).toBe(true)
 
-    const read = await clientFor(leader).query(
-      "SELECT COUNT(*) FROM items WHERE name = 'queued'",
-      undefined,
-      { level: "strong" }
+    const read = await settle(
+      clientFor(leader).query("SELECT COUNT(*) FROM items WHERE name = 'queued'", undefined, {
+        level: "strong"
+      })
     )
     expect(isOk(read)).toBe(true)
     if (read.ok) {
@@ -81,10 +83,12 @@ describe("rqlite cluster", () => {
   })
 
   it("returns a follower's stale read as a QueryError", async () => {
-    const result = await clientFor(followers[0]).queryBatch([["SELECT COUNT(*) FROM items"]], {
-      level: "none",
-      freshness: { freshness: "1ns", freshnessStrict: true }
-    })
+    const result = await settle(
+      clientFor(followers[0]).queryBatch([["SELECT COUNT(*) FROM items"]], {
+        level: "none",
+        freshness: { freshness: "1ns", freshnessStrict: true }
+      })
+    )
 
     expect(isErr(result)).toBe(true)
     if (!result.ok) {
@@ -94,7 +98,7 @@ describe("rqlite cluster", () => {
   })
 
   it("reports a follower as ready", async () => {
-    const result = await clientFor(followers[0]).ready()
+    const result = await settle(clientFor(followers[0]).ready())
 
     expect(isOk(result)).toBe(true)
     if (result.ok) {
@@ -103,15 +107,15 @@ describe("rqlite cluster", () => {
   })
 
   it("tells the leader from a follower", async () => {
-    expect(await clientFor(leader).isLeader()).toEqual({ ok: true, value: true })
-    expect(await clientFor(followers[0]).isLeader()).toEqual({ ok: true, value: false })
+    expect(await settle(clientFor(leader).isLeader())).toEqual({ ok: true, value: true })
+    expect(await settle(clientFor(followers[0]).isLeader())).toEqual({ ok: true, value: false })
   })
 
   it("reports a stopped node as unreachable from ready(), whatever its peers say", async () => {
     const stopped = followers[1]
     cluster.stop(stopped)
     try {
-      const result = await clientFor(stopped, { hosts: [cluster.host(leader)] }).ready()
+      const result = await settle(clientFor(stopped, { hosts: [cluster.host(leader)] }).ready())
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -130,17 +134,19 @@ describe("rqlite cluster", () => {
       clusterDiscovery: false,
       retryBaseDelayMs: 50
     })
-    const before = await client.query("SELECT COUNT(*) FROM items")
+    const before = await settle(client.query("SELECT COUNT(*) FROM items"))
     expect(isOk(before)).toBe(true)
 
     const oldLeader = leader
     cluster.stop(oldLeader)
     try {
-      const read = await client.query("SELECT COUNT(*) FROM items", undefined, { level: "none" })
+      const read = await settle(
+        client.query("SELECT COUNT(*) FROM items", undefined, { level: "none" })
+      )
       expect(isOk(read)).toBe(true)
 
       // During the election a write may fail, but only as a returned error.
-      const during = await client.execute("INSERT INTO items(name) VALUES(?)", ["during"])
+      const during = await settle(client.execute("INSERT INTO items(name) VALUES(?)", ["during"]))
       if (!during.ok) {
         expect(RqliteError.isError(during.error)).toBe(true)
       }
@@ -148,10 +154,10 @@ describe("rqlite cluster", () => {
       leader = await cluster.leader(followers)
       // The other follower may not have heard of the new leader yet, and answers 503 until then.
       const deadline = Date.now() + 30_000
-      let after = await client.execute("INSERT INTO items(name) VALUES(?)", ["after"])
+      let after = await settle(client.execute("INSERT INTO items(name) VALUES(?)", ["after"]))
       while (!after.ok && Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 250))
-        after = await client.execute("INSERT INTO items(name) VALUES(?)", ["after"])
+        after = await settle(client.execute("INSERT INTO items(name) VALUES(?)", ["after"]))
       }
       expect(isOk(after)).toBe(true)
     } finally {
@@ -170,7 +176,7 @@ describe("rqlite cluster", () => {
       discoveryRefreshMs: 200,
       retryBaseDelayMs: 50
     })
-    const first = await client.query("SELECT 1")
+    const first = await settle(client.query("SELECT 1"))
     expect(isOk(first)).toBe(true)
 
     // Replace a follower with the spare node.
@@ -181,14 +187,16 @@ describe("rqlite cluster", () => {
 
     // Let a refresh run after the spare has joined.
     await new Promise((resolve) => setTimeout(resolve, 500))
-    const refreshed = await client.query("SELECT 1")
+    const refreshed = await settle(client.query("SELECT 1"))
     expect(isOk(refreshed)).toBe(true)
     await new Promise((resolve) => setTimeout(resolve, 500))
 
     // Only the spare is left up: a local read can reach no other node.
     cluster.stop(seed)
     cluster.stop(kept)
-    const result = await client.query("SELECT COUNT(*) FROM items", undefined, { level: "none" })
+    const result = await settle(
+      client.query("SELECT COUNT(*) FROM items", undefined, { level: "none" })
+    )
 
     expect(isOk(result)).toBe(true)
   }, 120_000)

@@ -12,8 +12,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest"
 import { RqliteClient } from "../../client"
 import { AuthenticationError, QueryError } from "../../errors"
 import { real } from "../../real"
-import { isErr, isOk } from "../../result"
 import type { Statement } from "../../types"
+import { isErr, isOk, settle } from "../settle"
 import {
   AUTH_USER,
   getRqliteAuthHost,
@@ -41,24 +41,26 @@ afterAll(() => {
 beforeEach(async () => {
   tableCount++
   users = `test_users_${String(tableCount)}`
-  const created = await client.execute(
-    `CREATE TABLE ${users} (id INTEGER PRIMARY KEY, name TEXT, email TEXT)`
+  const created = await settle(
+    client.execute(`CREATE TABLE ${users} (id INTEGER PRIMARY KEY, name TEXT, email TEXT)`)
   )
   expect(isOk(created)).toBe(true)
 })
 
 async function insertUser(name: string): Promise<void> {
-  const result = await client.execute(`INSERT INTO ${users}(name, email) VALUES(?, ?)`, [
-    name,
-    `${name.toLowerCase()}@example.com`
-  ])
+  const result = await settle(
+    client.execute(`INSERT INTO ${users}(name, email) VALUES(?, ?)`, [
+      name,
+      `${name.toLowerCase()}@example.com`
+    ])
+  )
   expect(isOk(result)).toBe(true)
 }
 
 describe("rqlite integration", () => {
   describe("cluster status", () => {
     it("returns node status", async () => {
-      const result = await client.status()
+      const result = await settle(client.status())
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -68,7 +70,7 @@ describe("rqlite integration", () => {
     })
 
     it("reports node as ready", async () => {
-      const result = await client.ready()
+      const result = await settle(client.ready())
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -77,11 +79,11 @@ describe("rqlite integration", () => {
     })
 
     it("reports a single node as leader", async () => {
-      expect(await client.isLeader()).toEqual({ ok: true, value: true })
+      expect(await settle(client.isLeader())).toEqual({ ok: true, value: true })
     })
 
     it("lists cluster nodes", async () => {
-      const result = await client.nodes()
+      const result = await settle(client.nodes())
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -96,8 +98,10 @@ describe("rqlite integration", () => {
 
   describe("execute and query", () => {
     it("creates a table", async () => {
-      const result = await client.execute(
-        `CREATE TABLE ${users}_extra (id INTEGER PRIMARY KEY, name TEXT, email TEXT)`
+      const result = await settle(
+        client.execute(
+          `CREATE TABLE ${users}_extra (id INTEGER PRIMARY KEY, name TEXT, email TEXT)`
+        )
       )
 
       expect(isOk(result)).toBe(true)
@@ -107,10 +111,12 @@ describe("rqlite integration", () => {
     })
 
     it("inserts a row", async () => {
-      const result = await client.execute(`INSERT INTO ${users}(name, email) VALUES(?, ?)`, [
-        "Alice",
-        "alice@example.com"
-      ])
+      const result = await settle(
+        client.execute(`INSERT INTO ${users}(name, email) VALUES(?, ?)`, [
+          "Alice",
+          "alice@example.com"
+        ])
+      )
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -121,7 +127,7 @@ describe("rqlite integration", () => {
 
     it("queries rows", async () => {
       await insertUser("Alice")
-      const result = await client.query(`SELECT * FROM ${users} WHERE name = ?`, ["Alice"])
+      const result = await settle(client.query(`SELECT * FROM ${users} WHERE name = ?`, ["Alice"]))
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -132,8 +138,8 @@ describe("rqlite integration", () => {
       }
     })
 
-    it("returns QueryError for invalid SQL", async () => {
-      const result = await client.execute("INVALID SQL STATEMENT")
+    it("rejects with QueryError for invalid SQL", async () => {
+      const result = await settle(client.execute("INVALID SQL STATEMENT"))
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -144,7 +150,7 @@ describe("rqlite integration", () => {
 
   describe("values on the wire", () => {
     it("binds a whole-number real as REAL", async () => {
-      const result = await client.query("SELECT ? / 2", [real(3)])
+      const result = await settle(client.query("SELECT ? / 2", [real(3)]))
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -155,26 +161,34 @@ describe("rqlite integration", () => {
     it("round-trips bytes through a BLOB column", async () => {
       const bytes = new Uint8Array([0, 1, 2, 255])
       const empty = new Uint8Array()
-      const created = await client.execute(`CREATE TABLE ${users}_blobs (data BLOB, named BLOB)`)
+      const created = await settle(
+        client.execute(`CREATE TABLE ${users}_blobs (data BLOB, named BLOB)`)
+      )
       expect(isOk(created)).toBe(true)
 
-      const inserted = await client.execute(
-        `INSERT INTO ${users}_blobs VALUES(?, ?) RETURNING data`,
-        [bytes, empty]
+      const inserted = await settle(
+        client.execute(`INSERT INTO ${users}_blobs VALUES(?, ?) RETURNING data`, [bytes, empty])
       )
       expect(inserted).toMatchObject({ ok: true, value: { rows: { values: [[bytes]] } } })
 
-      const result = await client.queryBatch([
-        [`SELECT data, named, typeof(data) FROM ${users}_blobs WHERE data = :data`, { data: bytes }]
-      ])
+      const result = await settle(
+        client.queryBatch([
+          [
+            `SELECT data, named, typeof(data) FROM ${users}_blobs WHERE data = :data`,
+            { data: bytes }
+          ]
+        ])
+      )
       expect(result).toMatchObject({ ok: true, value: [{ values: [[bytes, empty, "blob"]] }] })
     })
 
     it("refuses a string rqlite would store as bytes, and writes nothing", async () => {
-      const result = await client.execute(`INSERT INTO ${users}(name) VALUES(?)`, ["x'6869'"])
+      const result = await settle(
+        client.execute(`INSERT INTO ${users}(name) VALUES(?)`, ["x'6869'"])
+      )
 
       expect(isErr(result)).toBe(true)
-      expect(await client.query(`SELECT COUNT(*) FROM ${users}`)).toMatchObject({
+      expect(await settle(client.query(`SELECT COUNT(*) FROM ${users}`))).toMatchObject({
         ok: true,
         value: { values: [[0]] }
       })
@@ -182,17 +196,19 @@ describe("rqlite integration", () => {
 
     it("stores a hex string as the bytes it spells with allowHexBlobStrings", async () => {
       const permissive = new RqliteClient({ host: getRqliteHost(), allowHexBlobStrings: true })
-      const inserted = await permissive.execute(`INSERT INTO ${users}(name) VALUES(?)`, ["x'6869'"])
+      const inserted = await settle(
+        permissive.execute(`INSERT INTO ${users}(name) VALUES(?)`, ["x'6869'"])
+      )
       expect(isOk(inserted)).toBe(true)
 
-      const result = await permissive.query(`SELECT name, typeof(name) FROM ${users}`)
+      const result = await settle(permissive.query(`SELECT name, typeof(name) FROM ${users}`))
       expect(result).toMatchObject({ ok: true, value: { values: [["hi", "blob"]] } })
     })
 
     it("round-trips an astral string unchanged", async () => {
       const name = "rocket 🚀 𝄞"
       await insertUser(name)
-      const result = await client.query(`SELECT name FROM ${users}`)
+      const result = await settle(client.query(`SELECT name FROM ${users}`))
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -201,14 +217,15 @@ describe("rqlite integration", () => {
     })
 
     it("reports a UNIQUE violation with its extended code", async () => {
-      const created = await client.execute(`CREATE UNIQUE INDEX ${users}_email ON ${users}(email)`)
+      const created = await settle(
+        client.execute(`CREATE UNIQUE INDEX ${users}_email ON ${users}(email)`)
+      )
       expect(isOk(created)).toBe(true)
       await insertUser("Uma")
 
-      const result = await client.execute(`INSERT INTO ${users}(name, email) VALUES(?, ?)`, [
-        "Uma",
-        "uma@example.com"
-      ])
+      const result = await settle(
+        client.execute(`INSERT INTO ${users}(name, email) VALUES(?, ?)`, ["Uma", "uma@example.com"])
+      )
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -222,10 +239,12 @@ describe("rqlite integration", () => {
 
   describe("batch operations", () => {
     it("executes a batch of statements", async () => {
-      const result = await client.executeBatch([
-        [`INSERT INTO ${users}(name, email) VALUES(?, ?)`, "Bob", "bob@example.com"],
-        [`INSERT INTO ${users}(name, email) VALUES(?, ?)`, "Charlie", "charlie@example.com"]
-      ])
+      const result = await settle(
+        client.executeBatch([
+          [`INSERT INTO ${users}(name, email) VALUES(?, ?)`, "Bob", "bob@example.com"],
+          [`INSERT INTO ${users}(name, email) VALUES(?, ?)`, "Charlie", "charlie@example.com"]
+        ])
+      )
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -239,10 +258,12 @@ describe("rqlite integration", () => {
       await insertUser("Bob")
       await insertUser("Charlie")
       await insertUser("Dana")
-      const result = await client.queryBatch([
-        [`SELECT * FROM ${users} WHERE name = ?`, "Bob"],
-        [`SELECT COUNT(*) FROM ${users}`]
-      ])
+      const result = await settle(
+        client.queryBatch([
+          [`SELECT * FROM ${users} WHERE name = ?`, "Bob"],
+          [`SELECT COUNT(*) FROM ${users}`]
+        ])
+      )
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -255,33 +276,41 @@ describe("rqlite integration", () => {
 
   describe("queued writes", () => {
     it("accepts a queued execute", async () => {
-      const result = await client.execute(
-        `INSERT INTO ${users}(name, email) VALUES(?, ?)`,
-        ["Queued", "queued@example.com"],
-        { queue: true }
+      const result = await settle(
+        client.execute(
+          `INSERT INTO ${users}(name, email) VALUES(?, ?)`,
+          ["Queued", "queued@example.com"],
+          { queue: true }
+        )
       )
 
       expect(isOk(result) && result.value.sequenceNumber).toMatch(/^\d+$/)
     })
 
     it("accepts a queued execute that waits for the flush", async () => {
-      const result = await client.execute(
-        `INSERT INTO ${users}(name, email) VALUES(?, ?)`,
-        ["Waited", "waited@example.com"],
-        { queue: true, wait: true }
+      const result = await settle(
+        client.execute(
+          `INSERT INTO ${users}(name, email) VALUES(?, ?)`,
+          ["Waited", "waited@example.com"],
+          { queue: true, wait: true }
+        )
       )
 
       expect(isOk(result) && result.value.sequenceNumber).toMatch(/^\d+$/)
     })
 
     it("applies a queued batch once the flush it waited for is done", async () => {
-      const result = await client.executeBatch(
-        [[`INSERT INTO ${users}(name, email) VALUES(?, ?)`, "Waited", "waited@example.com"]],
-        { queue: true, wait: true }
+      const result = await settle(
+        client.executeBatch(
+          [[`INSERT INTO ${users}(name, email) VALUES(?, ?)`, "Waited", "waited@example.com"]],
+          { queue: true, wait: true }
+        )
       )
       expect(isOk(result)).toBe(true)
 
-      const query = await client.query(`SELECT COUNT(*) FROM ${users} WHERE name = 'Waited'`)
+      const query = await settle(
+        client.query(`SELECT COUNT(*) FROM ${users} WHERE name = 'Waited'`)
+      )
       expect(isOk(query)).toBe(true)
       if (query.ok) {
         expect(query.value.values[0][0]).toBe(1)
@@ -291,12 +320,14 @@ describe("rqlite integration", () => {
 
   describe("transactions", () => {
     it("executes statements in a transaction", async () => {
-      const result = await client.executeBatch(
-        [
-          [`INSERT INTO ${users}(name, email) VALUES(?, ?)`, "TxnUser1", "txn1@example.com"],
-          [`INSERT INTO ${users}(name, email) VALUES(?, ?)`, "TxnUser2", "txn2@example.com"]
-        ],
-        { transaction: true }
+      const result = await settle(
+        client.executeBatch(
+          [
+            [`INSERT INTO ${users}(name, email) VALUES(?, ?)`, "TxnUser1", "txn1@example.com"],
+            [`INSERT INTO ${users}(name, email) VALUES(?, ?)`, "TxnUser2", "txn2@example.com"]
+          ],
+          { transaction: true }
+        )
       )
 
       expect(isOk(result)).toBe(true)
@@ -305,7 +336,9 @@ describe("rqlite integration", () => {
       }
 
       // Verify both rows exist
-      const query = await client.query(`SELECT COUNT(*) FROM ${users} WHERE name LIKE 'TxnUser%'`)
+      const query = await settle(
+        client.query(`SELECT COUNT(*) FROM ${users} WHERE name LIKE 'TxnUser%'`)
+      )
       expect(isOk(query)).toBe(true)
       if (query.ok) {
         expect(query.value.values[0][0]).toBe(2)
@@ -315,10 +348,12 @@ describe("rqlite integration", () => {
 
   describe("unified request", () => {
     it("handles mixed read/write operations", async () => {
-      const result = await client.requestBatch([
-        [`INSERT INTO ${users}(name, email) VALUES(?, ?)`, "ReqUser", "req@example.com"],
-        [`SELECT * FROM ${users} WHERE name = ?`, "ReqUser"]
-      ])
+      const result = await settle(
+        client.requestBatch([
+          [`INSERT INTO ${users}(name, email) VALUES(?, ?)`, "ReqUser", "req@example.com"],
+          [`SELECT * FROM ${users} WHERE name = ?`, "ReqUser"]
+        ])
+      )
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -335,9 +370,9 @@ describe("rqlite integration", () => {
   describe("unified request rows", () => {
     it("returns the rows of a WITH statement", async () => {
       await insertUser("Wendy")
-      const result = await client.requestBatch([
-        [`WITH named AS (SELECT name FROM ${users}) SELECT name FROM named`]
-      ])
+      const result = await settle(
+        client.requestBatch([[`WITH named AS (SELECT name FROM ${users}) SELECT name FROM named`]])
+      )
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -349,9 +384,15 @@ describe("rqlite integration", () => {
     })
 
     it("returns the rows of an INSERT ... RETURNING", async () => {
-      const result = await client.requestBatch([
-        [`INSERT INTO ${users}(name, email) VALUES(?, ?) RETURNING name`, "Ret", "ret@example.com"]
-      ])
+      const result = await settle(
+        client.requestBatch([
+          [
+            `INSERT INTO ${users}(name, email) VALUES(?, ?) RETURNING name`,
+            "Ret",
+            "ret@example.com"
+          ]
+        ])
+      )
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -364,10 +405,10 @@ describe("rqlite integration", () => {
   })
 
   describe("authentication", () => {
-    it("returns AuthenticationError without credentials", async () => {
+    it("rejects with AuthenticationError without credentials", async () => {
       const anonymous = new RqliteClient({ host: getRqliteAuthHost() })
 
-      const result = await anonymous.query("SELECT 1")
+      const result = await settle(anonymous.query("SELECT 1"))
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -375,13 +416,13 @@ describe("rqlite integration", () => {
       }
     })
 
-    it("returns AuthenticationError for a wrong password", async () => {
+    it("rejects with AuthenticationError for a wrong password", async () => {
       const wrong = new RqliteClient({
         host: getRqliteAuthHost(),
         auth: { username: AUTH_USER.username, password: "wrong" }
       })
 
-      const result = await wrong.query("SELECT 1")
+      const result = await settle(wrong.query("SELECT 1"))
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
@@ -392,7 +433,7 @@ describe("rqlite integration", () => {
     it("queries with valid credentials", async () => {
       const authed = new RqliteClient({ host: getRqliteAuthHost(), auth: AUTH_USER })
 
-      const result = await authed.query("SELECT 1")
+      const result = await settle(authed.query("SELECT 1"))
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -404,7 +445,9 @@ describe("rqlite integration", () => {
   describe("consistency levels", () => {
     it.each(["weak", "linearizable", "strong", "auto"] as const)("queries at %s", async (level) => {
       await insertUser("Erin")
-      const result = await client.query(`SELECT COUNT(*) FROM ${users}`, undefined, { level })
+      const result = await settle(
+        client.query(`SELECT COUNT(*) FROM ${users}`, undefined, { level })
+      )
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
@@ -413,9 +456,11 @@ describe("rqlite integration", () => {
     })
 
     it("queries with none consistency", async () => {
-      const result = await client.query(`SELECT COUNT(*) FROM ${users}`, undefined, {
-        level: "none"
-      })
+      const result = await settle(
+        client.query(`SELECT COUNT(*) FROM ${users}`, undefined, {
+          level: "none"
+        })
+      )
 
       expect(isOk(result)).toBe(true)
     })
@@ -444,7 +489,7 @@ describe("rqlite integration", () => {
           `group-${String(id % 2)}`
         ]
       )
-      expect(isOk(await client.executeBatch(inserts))).toBe(true)
+      expect(isOk(await settle(client.executeBatch(inserts)))).toBe(true)
       const sorted = [...ids].sort((a, b) => a - b)
 
       expect(await walk("id")).toEqual(sorted.map((id) => [id, `group-${String(id % 2)}`]))
@@ -466,7 +511,7 @@ describe("rqlite integration", () => {
       const rows = [3, 1, 5, 2, 4].map(
         (id): Statement => [`INSERT INTO ${users}(id) VALUES(?)`, id]
       )
-      expect(isOk(await client.executeBatch(rows))).toBe(true)
+      expect(isOk(await settle(client.executeBatch(rows)))).toBe(true)
       const idsOf = async (sql: string): Promise<unknown[]> => {
         const ids: unknown[] = []
         for await (const page of client.queryPaginated(sql, [], { pageSize: 2 })) {
@@ -484,7 +529,7 @@ describe("rqlite integration", () => {
       for (let i = 1; i <= 10; i++) {
         statements.push([`INSERT INTO ${users}(id, name) VALUES(?, ?)`, i, `row-${String(i)}`])
       }
-      const insertResult = await client.executeBatch(statements)
+      const insertResult = await settle(client.executeBatch(statements))
       expect(isOk(insertResult)).toBe(true)
 
       // Paginate with pageSize=3 → expect 4 pages (3+3+3+1)

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { real, RqliteClient, RqliteError, SqlReal } from "../../index"
 import { stringifyJson } from "../../json"
+import { settle } from "../settle"
 
 function captureBodies(): (string | undefined)[] {
   const bodies: (string | undefined)[] = []
@@ -26,7 +27,7 @@ describe("real", () => {
     const bodies = captureBodies()
     const client = new RqliteClient({ host: "localhost:4001", clusterDiscovery: false })
 
-    await client.query("SELECT ? / 2, ?, ?", [real(3), real(-0), real(1.5)])
+    await settle(client.query("SELECT ? / 2, ?, ?", [real(3), real(-0), real(1.5)]))
 
     expect(bodies[0]).toBe('[["SELECT ? / 2, ?, ?",3.0,-0.0,1.5]]')
   })

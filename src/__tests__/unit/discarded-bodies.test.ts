@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { RqliteClient } from "../../client"
 import type { RqliteConfig } from "../../types"
+import { settle } from "../settle"
 
 // qualithm/pm#4900: a response the client drops unread has its body cancelled, so Node's fetch can
 // return the connection to its pool.
@@ -50,7 +51,7 @@ describe("dropped response bodies", () => {
       vi.fn().mockResolvedValueOnce(redirect.response).mockResolvedValueOnce(ok())
     )
 
-    const result = await client().query("SELECT 1")
+    const result = await settle(client().query("SELECT 1"))
 
     expect(result.ok).toBe(true)
     expect(redirect.cancelled()).toBe(true)
@@ -60,7 +61,7 @@ describe("dropped response bodies", () => {
     const redirect = tracked(307, { Location: "ftp://elsewhere/db/query" })
     vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(redirect.response))
 
-    const result = await client().query("SELECT 1")
+    const result = await settle(client().query("SELECT 1"))
 
     expect(result.ok).toBe(false)
     expect(redirect.cancelled()).toBe(true)
@@ -78,7 +79,7 @@ describe("dropped response bodies", () => {
       password: String(++n)
     })
 
-    const result = await client({ authProvider }).query("SELECT 1")
+    const result = await settle(client({ authProvider }).query("SELECT 1"))
 
     expect(result.ok).toBe(true)
     expect(unauthorized.cancelled()).toBe(true)
@@ -88,7 +89,7 @@ describe("dropped response bodies", () => {
     const denied = tracked(status)
     vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(denied.response))
 
-    const result = await client().query("SELECT 1")
+    const result = await settle(client().query("SELECT 1"))
 
     expect(result.ok).toBe(false)
     expect(denied.cancelled()).toBe(true)
@@ -98,7 +99,7 @@ describe("dropped response bodies", () => {
     const unauthorized = tracked(401)
     vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(unauthorized.response))
 
-    const result = await client().ready()
+    const result = await settle(client().ready())
 
     expect(result.ok).toBe(false)
     expect(unauthorized.cancelled()).toBe(true)
@@ -112,7 +113,7 @@ describe("dropped response bodies", () => {
       .mockResolvedValueOnce(failedNodes.response)
     vi.stubGlobal("fetch", fetchMock)
 
-    await client({ clusterDiscovery: true }).query("SELECT 1")
+    await settle(client({ clusterDiscovery: true }).query("SELECT 1"))
     await vi.waitFor(() => {
       expect(failedNodes.cancelled()).toBe(true)
     })

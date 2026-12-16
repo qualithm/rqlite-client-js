@@ -7,6 +7,8 @@ import {
   QueryError,
   type RqliteClientError
 } from "../../errors"
+import type { Result } from "../../result"
+import { settle } from "../settle"
 
 // qualithm/pm#5319: errors carry the HTTP status, the cause and SQLite's result codes.
 
@@ -43,7 +45,7 @@ describe("error detail", () => {
     async (status) => {
       respond(() => new Response("secret body text", { status }))
 
-      const result = await createClient().query("SELECT 1")
+      const result = await settle(createClient().query("SELECT 1"))
 
       expect(!result.ok && result.error).toBeInstanceOf(ConnectionError)
       const error = result.ok ? undefined : (result.error as ConnectionError)
@@ -56,7 +58,7 @@ describe("error detail", () => {
   it("keeps the parse error as the cause of a malformed body", async () => {
     respond(() => new Response("{not json"))
 
-    const result = await createClient().query("SELECT 1")
+    const result = await settle(createClient().query("SELECT 1"))
 
     expect(!result.ok && result.error.message).toBe("failed to parse response as JSON")
     expect(!result.ok && result.error.cause).toBeInstanceOf(SyntaxError)
@@ -78,7 +80,7 @@ describe("error detail", () => {
       })
     )
 
-    const result = await createClient({ timeoutMs: 20 }).query("SELECT 1")
+    const result = await settle(createClient({ timeoutMs: 20 }).query("SELECT 1"))
 
     expect(!result.ok && result.error.message).toBe("request timed out")
     expect(!result.ok && ConnectionError.isError(result.error) && result.error.reason).toBe(
@@ -92,7 +94,7 @@ describe("error detail", () => {
         new Response(null, { status: 307, headers: { Location: "http://localhost:4003/db/query" } })
     )
 
-    const result = await createClient({ maxRedirects: 2 }).query("SELECT 1")
+    const result = await settle(createClient({ maxRedirects: 2 }).query("SELECT 1"))
 
     expect(fetchMock).toHaveBeenCalledTimes(3)
     expect(!result.ok && result.error.message).toBe(
@@ -110,7 +112,7 @@ describe("error detail", () => {
   ])("reads SQLite codes from error_v2 in %s", async (_name, call) => {
     respond(() => new Response(JSON.stringify({ results: [UNIQUE] })))
 
-    const result = await call(createClient())
+    const result: Result<unknown, RqliteClientError> = await settle<unknown>(call(createClient()))
 
     expect(result.ok).toBe(false)
     const error = result.ok ? undefined : (result.error as QueryError)
@@ -130,7 +132,7 @@ describe("error detail", () => {
         )
     )
 
-    const result = await createClient().query("SELECT 1")
+    const result = await settle(createClient().query("SELECT 1"))
 
     expect(!result.ok && result.error.message).toBe("new text")
   })
@@ -140,7 +142,7 @@ describe("error detail", () => {
       () => new Response(JSON.stringify({ results: [{ error_v2: { sqlite: { code: 1 } } }] }))
     )
 
-    const result = await createClient().query("SELECT 1")
+    const result = await settle(createClient().query("SELECT 1"))
 
     expect(!result.ok && result.error.message).toBe("statement failed")
     expect(!result.ok && (result.error as QueryError).isConstraintViolation()).toBe(false)
@@ -151,7 +153,7 @@ describe("error detail", () => {
       () => new Response(JSON.stringify({ results: [{ error_v2: "UNIQUE constraint failed" }] }))
     )
 
-    const result = await createClient().execute("INSERT INTO users(email) VALUES('a')")
+    const result = await settle(createClient().execute("INSERT INTO users(email) VALUES('a')"))
 
     expect(!result.ok && result.error).toBeInstanceOf(QueryError)
     expect(!result.ok && result.error.message).toBe("UNIQUE constraint failed")
@@ -172,7 +174,7 @@ describe("error detail", () => {
       })
     )
 
-    const result = await createClient({ timeoutMs: 20 }).query("SELECT 1")
+    const result = await settle(createClient({ timeoutMs: 20 }).query("SELECT 1"))
 
     expect(!result.ok && result.error.message).toBe("request timed out")
     expect(!result.ok && ConnectionError.isError(result.error) && result.error.reason).toBe(

@@ -4,6 +4,7 @@ import { RqliteClient } from "../../client"
 import { QueryError, type RqliteClientError } from "../../errors"
 import type { Result } from "../../result"
 import type { FetchFunction } from "../../types"
+import { settle } from "../settle"
 
 // qualithm/pm#5356: rqlite stores a string shaped like x'<hex>' as a BLOB, so the client refuses it.
 
@@ -27,14 +28,22 @@ beforeEach(() => {
 type Send = (client: RqliteClient, value: string) => Promise<Result<unknown, RqliteClientError>>
 
 const SENDERS: [name: string, param: string, send: Send][] = [
-  ["execute", "0", async (client, value) => client.execute("UPDATE t SET a = ?", [value])],
-  ["query", "0", async (client, value) => client.query("SELECT ?", [value])],
-  ["executeBatch", "1", async (client, value) => client.executeBatch([["SELECT ?, ?", 1, value]])],
-  ["queryBatch", ":v", async (client, value) => client.queryBatch([["SELECT :v", { v: value }]])],
+  ["execute", "0", async (client, value) => settle(client.execute("UPDATE t SET a = ?", [value]))],
+  ["query", "0", async (client, value) => settle(client.query("SELECT ?", [value]))],
+  [
+    "executeBatch",
+    "1",
+    async (client, value) => settle(client.executeBatch([["SELECT ?, ?", 1, value]]))
+  ],
+  [
+    "queryBatch",
+    ":v",
+    async (client, value) => settle(client.queryBatch([["SELECT :v", { v: value }]]))
+  ],
   [
     "requestBatch",
     "0",
-    async (client, value) => client.requestBatch([{ sql: "SELECT ?", params: [value] }])
+    async (client, value) => settle(client.requestBatch([{ sql: "SELECT ?", params: [value] }]))
   ]
 ]
 
