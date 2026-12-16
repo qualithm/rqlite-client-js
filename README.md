@@ -304,6 +304,12 @@ import { real } from "@qualithm/rqlite-client"
 await client.query("SELECT ? / 2", [real(3)]) // 1.5
 ```
 
+#### Values That Can't Be Bound
+
+JSON has no NaN, infinity or `undefined`, and would carry each as NULL. A statement holding one, or
+a function or symbol, returns a `QueryError` naming the parameter before any request is sent. Pass
+`null` to bind NULL.
+
 #### Strings
 
 A string parameter must be well-formed UTF-16. One holding a lone surrogate, such as half of an
