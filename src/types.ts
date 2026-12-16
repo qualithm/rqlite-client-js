@@ -47,7 +47,9 @@ export type RqliteAuth = {
  *
  * Supply this instead of static `auth` when the credential rotates, so a new
  * value is adopted without reconstructing the client. The result is cached and
- * re-resolved only when the server rejects a request with HTTP 401.
+ * re-resolved only when the server rejects a request with HTTP 401. A provider that throws or
+ * rejects fails the call with `AuthenticationError("credential provider failed")`, its error as the
+ * `cause`, with no retry.
  */
 export type RqliteAuthProvider = () => RqliteAuth | Promise<RqliteAuth>
 
