@@ -402,11 +402,9 @@ describe("rqlite integration", () => {
   })
 
   describe("consistency levels", () => {
-    it("queries with strong consistency", async () => {
+    it.each(["weak", "linearizable", "strong", "auto"] as const)("queries at %s", async (level) => {
       await insertUser("Erin")
-      const result = await client.query(`SELECT COUNT(*) FROM ${users}`, undefined, {
-        level: "strong"
-      })
+      const result = await client.query(`SELECT COUNT(*) FROM ${users}`, undefined, { level })
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {

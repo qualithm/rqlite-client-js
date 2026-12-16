@@ -437,7 +437,7 @@ export class RqliteClient implements RqliteClientLike {
    * const result = await client.query("SELECT * FROM foo WHERE id = ?", [1])
    *
    * // With consistency level
-   * const result = await client.query("SELECT * FROM foo", undefined, { level: "strong" })
+   * const result = await client.query("SELECT * FROM foo", undefined, { level: "linearizable" })
    * ```
    */
   async query(
@@ -2371,8 +2371,9 @@ function readParams(
   if (level !== undefined) {
     params.level = level
   }
-  // rqlite checks freshness only on reads at `none`; every other level ignores it.
-  if (level === "none" && freshness !== undefined && freshness !== null) {
+  // rqlite checks freshness only on reads it serves at `none`, which `auto` may resolve to.
+  const mayBeStale = level === "none" || level === "auto"
+  if (mayBeStale && freshness !== undefined && freshness !== null) {
     params.freshness = freshness.freshness
     if (freshness.freshnessStrict === true) {
       params.freshness_strict = ""
