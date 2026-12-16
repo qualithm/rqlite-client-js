@@ -349,7 +349,7 @@ export class RqliteClient implements RqliteClientLike {
       return encoded
     }
     const requestTimeout = options?.timeoutMs ?? this.defaultTimeout
-    const params = withTimings(buildExecuteParams(options, requestTimeout), this.defaults)
+    const params = withFormat(buildExecuteParams(options, requestTimeout), this.defaults)
     const result = await this.request<RqliteExecuteResponse>({
       method: "POST",
       path: "/db/execute",
@@ -427,7 +427,7 @@ export class RqliteClient implements RqliteClientLike {
     if (!encoded.ok) {
       return encoded
     }
-    const queryParams = withTimings(buildQueryParams(options, this.defaults), this.defaults)
+    const queryParams = withFormat(buildQueryParams(options, this.defaults), this.defaults)
     const result = await this.request<RqliteQueryResponse>({
       method: "POST",
       path: "/db/query",
@@ -552,7 +552,7 @@ export class RqliteClient implements RqliteClientLike {
     if (!encoded.ok) {
       return encoded
     }
-    const params = withTimings(buildRequestParams(options, this.defaults), this.defaults)
+    const params = withFormat(buildRequestParams(options, this.defaults), this.defaults)
     const result = await this.request<RqliteRequestResponse>({
       method: "POST",
       path: "/db/request",
@@ -2137,7 +2137,7 @@ function executeResult(item: RqliteExecuteResultItem): ExecuteResult {
       time: item.time
     }
   }
-  const values = item.values ?? []
+  const values = decodeRows(item.values)
   return {
     lastInsertId: item.last_insert_id ?? 0,
     rowsAffected: item.rows_affected ?? values.length,
@@ -2146,12 +2146,31 @@ function executeResult(item: RqliteExecuteResultItem): ExecuteResult {
   }
 }
 
-/** Add `timings` to a request's query parameters when the client asks rqlite for timings. */
-function withTimings(
+/**
+ * Add the parameters that shape every data response: BLOBs as byte arrays, which tells them from
+ * text, and timings when the client asks for them.
+ */
+function withFormat(
   params: Record<string, string> | undefined,
   defaults: CallDefaults
-): Record<string, string> | undefined {
-  return defaults.timings === true ? { ...params, timings: "" } : params
+): Record<string, string> {
+  return { ...params, blob_array: "", ...(defaults.timings === true && { timings: "" }) }
+}
+
+/**
+ * Turn each BLOB in a result's rows, sent as an array of bytes, into a `Uint8Array`, in place.
+ * @param rows the rows as parsed
+ * @returns the same rows
+ */
+function decodeRows(rows: unknown[][] | undefined): SqlValue[][] {
+  for (const row of rows ?? []) {
+    for (const [i, cell] of row.entries()) {
+      if (Array.isArray(cell)) {
+        row[i] = Uint8Array.from(cell as number[])
+      }
+    }
+  }
+  return (rows ?? []) as SqlValue[][]
 }
 
 /** Build query parameters for execute requests. */
@@ -2335,7 +2354,7 @@ function parseQueryResponse(
       return ok({
         columns: item.columns ?? [],
         types: item.types ?? [],
-        values: item.values ?? [],
+        values: decodeRows(item.values),
         time: item.time
       })
     }),
@@ -2418,7 +2437,7 @@ function parseRequestResponse(
           type: "query",
           columns: item.columns ?? [],
           types: item.types ?? [],
-          values: item.values ?? [],
+          values: decodeRows(item.values),
           time: item.time
         })
       }

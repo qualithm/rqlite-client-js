@@ -152,6 +152,24 @@ describe("rqlite integration", () => {
       }
     })
 
+    it("round-trips bytes through a BLOB column", async () => {
+      const bytes = new Uint8Array([0, 1, 2, 255])
+      const empty = new Uint8Array()
+      const created = await client.execute(`CREATE TABLE ${users}_blobs (data BLOB, named BLOB)`)
+      expect(isOk(created)).toBe(true)
+
+      const inserted = await client.execute(
+        `INSERT INTO ${users}_blobs VALUES(?, ?) RETURNING data`,
+        [bytes, empty]
+      )
+      expect(inserted).toMatchObject({ ok: true, value: { rows: { values: [[bytes]] } } })
+
+      const result = await client.queryBatch([
+        [`SELECT data, named, typeof(data) FROM ${users}_blobs WHERE data = :data`, { data: bytes }]
+      ])
+      expect(result).toMatchObject({ ok: true, value: [{ values: [[bytes, empty, "blob"]] }] })
+    })
+
     it("round-trips an astral string unchanged", async () => {
       const name = "rocket 🚀 𝄞"
       await insertUser(name)
