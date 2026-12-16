@@ -488,19 +488,37 @@ export type ReturnedRows = {
 // Pagination
 // =============================================================================
 
-/** Options for paginated queries. */
-export type PaginationOptions = {
+/** Options for pages that start after the last key of the page before. */
+export type KeysetPaginationOptions = {
+  /** Page by key: every page costs about the same, however far in. */
+  mode: "keyset"
+  /**
+   * The result column to order and page by, or several, most significant first. Together they must be
+   * unique and never NULL: put a unique tiebreaker last, as in `["created_at", "id"]`.
+   */
+  key: string | string[]
+  /** Number of rows per page: a whole number of 1 or more. */
+  pageSize: number
+}
+
+/** Options for pages counted from the start of the result. */
+export type OffsetPaginationOptions = {
+  /** Page by offset (the default): each page rescans every row before it. */
+  mode?: "offset"
   /** Number of rows per page: a whole number of 1 or more. */
   pageSize: number
   /** Starting row offset: a whole number of 0 or more (defaults to `0`). */
   offset?: number
 }
 
+/** Options for paginated queries. */
+export type PaginationOptions = KeysetPaginationOptions | OffsetPaginationOptions
+
 /** A single page of query results. */
 export type PageResult<T> = {
   /** The rows for this page. */
   rows: T
-  /** The offset of this page (0-based). */
+  /** The offset of this page (0-based): in keyset mode, how many rows came before it. */
   offset: number
   /** Whether more pages are available after this one. */
   hasMore: boolean
@@ -639,7 +657,7 @@ export type RqliteClientLike = {
     statements: Statement[],
     options?: QueryOptions
   ) => Promise<Result<QueryResult[], RqliteClientError>>
-  /** Page through a read with LIMIT and OFFSET; throws the error of a failed page. */
+  /** Page through a read by key or by offset; throws the error of a failed page. */
   queryPaginated: (
     sql: string,
     params?: SqlParam[],

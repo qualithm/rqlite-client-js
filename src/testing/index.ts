@@ -252,7 +252,7 @@ export function createMockClient(): MockRqliteClient {
       }
       const pageSize = options?.pageSize ?? 100
       const { columns, types, values, time } = result.value
-      let offset = options?.offset ?? 0
+      let offset = options?.mode === "keyset" ? 0 : (options?.offset ?? 0)
       for (;;) {
         const page = values.slice(offset, offset + pageSize)
         const hasMore = offset + pageSize < values.length

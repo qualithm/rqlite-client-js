@@ -427,22 +427,15 @@ names, so an unaliased `SELECT *` over a join repeats them, and `toRows()` throw
 #### Paginated Queries
 
 Use `queryPaginated()` to iterate over large result sets in bounded-memory pages. It runs your SQL
-as a subquery with `LIMIT ? OFFSET ?` and yields pages via an async generator. The SQL may end in
-`;`, hold a `LIMIT` of its own, which the pages stay within, or be a `UNION`.
-
-- Order by a unique key: without `ORDER BY`, SQLite guarantees no row order, and rows can be skipped
-  or repeated between pages.
-- Each page costs the server a scan of every row before it. For very large tables, prefer keyset
-  pagination (`WHERE id > ? ORDER BY id LIMIT ?`), which doesn't rescan the skipped rows.
-- Alias columns that share a name: SQLite renames the second `id` of a subquery to `id:1`.
-
-A page that fails throws its typed error out of the loop. So does a `pageSize` that isn't a whole
-number of 1 or more, or an `offset` that isn't one of 0 or more, before anything is sent.
+as a subquery and yields pages via an async generator. The SQL may end in `;`, hold a `LIMIT` of its
+own, which the pages stay within, or be a `UNION`.
 
 ```ts
 import { toRowsPaginated } from "@qualithm/rqlite-client"
 
-for await (const page of client.queryPaginated("SELECT * FROM large_table ORDER BY id", [], {
+for await (const page of client.queryPaginated("SELECT * FROM large_table", [], {
+  mode: "keyset",
+  key: "id",
   pageSize: 100
 })) {
   console.log(page.rows.values.length, page.hasMore, page.offset)
@@ -453,16 +446,36 @@ for await (const page of client.queryPaginated("SELECT * FROM large_table ORDER 
 }
 ```
 
-You can also start from a custom offset:
+**Keyset mode** (`mode: "keyset"`) starts each page after the last key of the one before. With an
+index on `key`, every page costs about `pageSize` rows however far in it is, and rows written or
+removed meanwhile never shift the others. Use it for any large table.
+
+- `key` is a column of the result, and sets the order: an `ORDER BY` in the SQL is ignored.
+- It must be unique and never NULL. Page by a column that isn't unique with a tiebreaker:
+  `key: ["created_at", "id"]`.
+- Integer keys beyond 2^53 need `bigints: true` on the client.
+
+**Offset mode** (the default, or `mode: "offset"`) uses `LIMIT ? OFFSET ?`, and can start anywhere:
 
 ```ts
-for await (const page of client.queryPaginated("SELECT * FROM large_table ORDER BY id", [], {
+for await (const page of client.queryPaginated("SELECT * FROM small_table ORDER BY id", [], {
+  mode: "offset",
   pageSize: 50,
   offset: 200
 })) {
   // starts from row 200
 }
 ```
+
+- Each page makes the server step over every row before it, so walking N rows scans about
+  `N² / (2 × pageSize)`: five billion for a million rows in pages of 100.
+- Each page is a separate read, so a row written or removed meanwhile can make a later page skip or
+  repeat rows.
+- Order by a unique key: without `ORDER BY`, SQLite guarantees no row order.
+
+In both modes, alias columns that share a name, since SQLite renames the second `id` of a subquery
+to `id:1`. A page that fails throws its typed error out of the loop. So does an option that is out
+of range, such as a `pageSize` of 0, before anything is sent.
 
 ### Transactions
 
