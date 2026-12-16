@@ -47,7 +47,9 @@ export type RqliteAuth = {
  *
  * Supply this instead of static `auth` when the credential rotates, so a new
  * value is adopted without reconstructing the client. The result is cached and
- * re-resolved only when the server rejects a request with HTTP 401.
+ * re-resolved only when the server rejects a request with HTTP 401. A provider that throws or
+ * rejects fails the call with `AuthenticationError("credential provider failed")`, its error as the
+ * `cause`, with no retry.
  */
 export type RqliteAuthProvider = () => RqliteAuth | Promise<RqliteAuth>
 
@@ -455,6 +457,8 @@ export type ReadyResult = {
   ready: boolean
   /** Whether the node is the leader. */
   isLeader: boolean
+  /** The base URL of the node that answered: always the configured `host`. */
+  url: string
 }
 
 // =============================================================================
@@ -462,11 +466,9 @@ export type ReadyResult = {
 // =============================================================================
 
 /** Options for {@link RqliteClientLike.ready}. */
-export type ReadyOptions = {
+export type ReadyOptions = CallOptions & {
   /** Report ready even when the node has no leader. */
   noleader?: boolean
-  /** Abort signal to cancel the request. */
-  signal?: AbortSignal
 }
 
 /** Options for {@link RqliteClientLike.nodes}. */
@@ -536,7 +538,7 @@ export type RqliteClientLike = {
   status: () => Promise<Result<Record<string, unknown>, RqliteClientError>>
   /** Read the node's rqlite version. */
   serverVersion: () => Promise<Result<string | undefined, RqliteClientError>>
-  /** Check the node's `/readyz`. */
+  /** Check the configured node's `/readyz`, without failover. */
   ready: (options?: ReadyOptions) => Promise<Result<ReadyResult, RqliteClientError>>
   /** List the cluster's nodes. */
   nodes: (options?: NodesOptions) => Promise<Result<ClusterNode[], RqliteClientError>>

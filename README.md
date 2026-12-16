@@ -198,9 +198,12 @@ const client = createRqliteClient({
 
 The resolved credential is cached and reused across requests. When the server answers `401`, the
 client discards it, calls the provider once more, and replays that request a single time — a second
-rejection surfaces as an `AuthenticationError` rather than looping. Concurrent refreshes collapse
-into one provider invocation, and `403` is never retried, since it means the credential is valid but
-unauthorized. `authProvider` takes precedence over `auth` when both are set.
+rejection surfaces as an `AuthenticationError` rather than looping. One rotation costs one provider
+invocation: concurrent refreshes share it, and a late `401` for the old credential reuses the new
+one, and `403` is never retried, since it means the credential is valid but unauthorized. A provider
+that throws or rejects fails the call with `AuthenticationError("credential provider failed")`,
+carrying the provider's error as `cause`; the request isn't retried. `authProvider` takes precedence
+over `auth` when both are set.
 
 ### Execute (Writes)
 
@@ -433,14 +436,17 @@ if (results.ok) {
 ### Cluster Operations
 
 ```ts
-// Node readiness
+// Readiness of the configured host alone: no failover, no retry, no redirect
 const ready = await client.ready()
 if (ready.ok && ready.value.ready) {
-  console.log("node is ready, leader:", ready.value.isLeader)
+  console.log(ready.value.url, "is ready, leader:", ready.value.isLeader)
 }
 
 // Check readiness without requiring a leader (useful during elections)
 await client.ready({ noleader: true })
+
+// One attempt, bounded by timeoutMs; takes a signal too
+await client.ready({ timeoutMs: 1_000 })
 
 // List cluster nodes
 // Voters only; pass { nonvoters: true } for read-only nodes too
@@ -457,9 +463,9 @@ const status = await client.status()
 
 ### Retries and Idempotency
 
-On a transient failure (a refused or reset connection, a timeout, a leader election) the client
-retries with jittered exponential backoff, up to `maxRetries`, moving to the next known peer each
-time:
+On a transient failure (a refused or reset connection, a timeout, a response cut off part way) the
+client retries with jittered exponential backoff, up to `maxRetries`, moving to the next known peer
+each time:
 
 - **Reads** (`query`, `queryBatch`, `status` and the like) are resent on any transient failure.
 - **Writes** (`execute`, `executeBatch`, `requestBatch`) are resent only when the request provably

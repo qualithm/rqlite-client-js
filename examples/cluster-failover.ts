@@ -33,11 +33,12 @@ async function main(): Promise<void> {
     retryBaseDelayMs: 200
   })
 
-  // Check if the node is ready
+  // Check if the configured host is ready. This asks localhost:4001 alone: it never fails over,
+  // so a node that is down is an error, not another node's answer.
   console.log("--- Node readiness ---")
-  const ready = await client.ready()
+  const ready = await client.ready({ timeoutMs: 1000 })
   if (ready.ok) {
-    console.log(`  Ready: ${String(ready.value.ready)}`)
+    console.log(`  ${ready.value.url} ready: ${String(ready.value.ready)}`)
     console.log(`  Is leader: ${String(ready.value.isLeader)}`)
   } else {
     console.log(`  Health check failed: ${ready.error.message}`)

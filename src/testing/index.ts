@@ -155,7 +155,7 @@ export function createMockClient(): MockRqliteClient {
       ),
     status: () => ok({ store: {} }),
     serverVersion: () => ok(undefined),
-    ready: () => ok({ ready: true, isLeader: true }),
+    ready: () => ok({ ready: true, isLeader: true, url: "http://localhost:4001" }),
     nodes: () => ok([testFixtures.clusterNode])
   }
 

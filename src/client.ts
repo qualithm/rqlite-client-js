@@ -59,7 +59,24 @@ type HttpCall = {
    * the request never left (connection refused, unresolved host) is retried.
    */
   idempotent?: boolean
+  /** The nodes to try, in order; the client's peer list unless given. */
+  peers?: readonly string[]
+  /** Retries after the first attempt; the client's `maxRetries` unless given. */
+  maxRetries?: number
+  /** Whether to follow a leader redirect; the client's `followRedirects` unless given. */
+  followRedirects?: boolean
+  /** Whether a success may start a background `/nodes` refresh. */
+  discovers?: boolean
 }
+
+/**
+ * Turns a response into a call's result. A rejection means the transport failed while the body was
+ * read, so it is retried like a failed `fetch`.
+ */
+type Interpret<T> = (response: Response, url: string) => Promise<Result<T, ClientError>>
+
+/** The client-wide defaults a read or write falls back to. */
+type CallDefaults = Pick<RqliteConfig, "consistencyLevel" | "freshness" | "timings">
 
 // =============================================================================
 // RqliteClient
@@ -93,13 +110,14 @@ const NOOP_LOGGER: RqliteLogger = {
 
 /** rqlite HTTP client with connection management and authentication. */
 export class RqliteClient implements RqliteClientLike {
-  private readonly baseUrl: string
+  private readonly scheme: "http" | "https"
   private readonly allowedSchemes: Set<string>
   private readonly staticAuthHeader: string | undefined
   private readonly authProvider: RqliteAuthProvider | undefined
   private readonly defaultTimeout: number
   private readonly maxResponseBytes: number
-  private readonly config: RqliteConfig
+  private readonly defaults: CallDefaults
+  private readonly peerFilter: RqliteConfig["peerFilter"]
   private readonly followRedirects: boolean
   private readonly maxRetries: number
   private readonly maxRedirects: number
@@ -133,18 +151,22 @@ export class RqliteClient implements RqliteClientLike {
   private readonly discoveryRefreshMs: number
   /** Last header resolved from `authProvider`; discarded when the server rejects it. */
   private cachedAuthHeader: string | undefined
-  private refreshInFlight: Promise<string> | undefined
+  private refreshInFlight: Promise<Result<string, AuthenticationError>> | undefined
 
   constructor(config: RqliteConfig) {
     validateConfig(config)
-    const scheme = config.tls === true ? "https" : "http"
-    this.baseUrl = `${scheme}://${primaryHost(config.host, scheme)}`
+    this.scheme = config.tls === true ? "https" : "http"
     this.allowedSchemes = config.tls === true ? new Set(["https:"]) : new Set(["http:", "https:"])
     this.staticAuthHeader = config.auth ? encodeBasicAuth(config.auth) : undefined
     this.authProvider = config.authProvider
     this.defaultTimeout = config.timeoutMs ?? 10_000
     this.maxResponseBytes = config.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES
-    this.config = config
+    this.defaults = {
+      consistencyLevel: config.consistencyLevel,
+      freshness: config.freshness,
+      timings: config.timings
+    }
+    this.peerFilter = config.peerFilter
     this.followRedirects = config.followRedirects ?? true
     this.maxRetries = config.maxRetries ?? DEFAULT_MAX_RETRIES
     this.maxRedirects = config.maxRedirects ?? DEFAULT_MAX_REDIRECTS
@@ -154,7 +176,7 @@ export class RqliteClient implements RqliteClientLike {
     this.clusterDiscovery = config.clusterDiscovery ?? true
     this.logger = config.logger ?? NOOP_LOGGER
     this.parse = config.bigints === true ? parseLosslessJson : undefined
-    this.peers = buildPeerList(scheme, config.host, config.hosts, this.allowedSchemes)
+    this.peers = buildPeerList(this.scheme, config.host, config.hosts, this.allowedSchemes)
     this.seeds = [...this.peers]
     this.knownHosts = new Set(this.peers.map(originOf))
     this.redirectHosts = config.redirectHosts ?? []
@@ -263,7 +285,7 @@ export class RqliteClient implements RqliteClientLike {
       return err(new QueryError("wait requires queue"))
     }
     const requestTimeout = options?.timeoutMs ?? this.defaultTimeout
-    const params = withTimings(buildExecuteParams(options, requestTimeout), this.config)
+    const params = withTimings(buildExecuteParams(options, requestTimeout), this.defaults)
     const result = await this.request<RqliteExecuteResponse>({
       method: "POST",
       path: "/db/execute",
@@ -337,7 +359,7 @@ export class RqliteClient implements RqliteClientLike {
     statements: Statement[],
     options?: QueryOptions
   ): Promise<Result<QueryResult[], RqliteClientError>> {
-    const queryParams = withTimings(buildQueryParams(options, this.config), this.config)
+    const queryParams = withTimings(buildQueryParams(options, this.defaults), this.defaults)
     const result = await this.request<RqliteQueryResponse>({
       method: "POST",
       path: "/db/query",
@@ -458,7 +480,7 @@ export class RqliteClient implements RqliteClientLike {
     statements: Statement[],
     options?: RequestBatchOptions
   ): Promise<Result<RequestResult[], RqliteClientError>> {
-    const params = withTimings(buildRequestParams(options, this.config), this.config)
+    const params = withTimings(buildRequestParams(options, this.defaults), this.defaults)
     const result = await this.request<RqliteRequestResponse>({
       method: "POST",
       path: "/db/request",
@@ -517,17 +539,21 @@ export class RqliteClient implements RqliteClientLike {
   }
 
   /**
-   * Check if the connected rqlite node is ready to accept requests.
+   * Check if the configured node (`host`) is ready to accept requests.
+   *
+   * Asks that node alone, once: it never moves to another peer, retries or follows a redirect, so
+   * the answer is always about `host`. Bound it with `timeoutMs`. To ask about another node, build
+   * a client for it; to see every node, use `nodes()`.
    *
    * Calls the `/readyz` endpoint which returns HTTP 200 if the node is ready,
-   * or HTTP 503 if not. The `noleader` query parameter allows checking readiness
+   * or HTTP 503 if not; any other status is an error. The `noleader` query parameter allows checking readiness
    * without requiring a leader.
    *
    * @example
    * ```ts
    * const result = await client.ready()
    * if (result.ok && result.value.ready) {
-   *   console.log("node is ready, leader:", result.value.isLeader)
+   *   console.log(result.value.url, "is ready")
    * }
    * ```
    */
@@ -536,7 +562,21 @@ export class RqliteClient implements RqliteClientLike {
     if (options?.noleader === true) {
       params.noleader = ""
     }
-    return this.requestText("/readyz", params, options?.signal)
+    const [host] = this.seeds
+    const result = await this.send(
+      {
+        method: "GET",
+        path: "/readyz",
+        params,
+        peers: [host],
+        maxRetries: 0,
+        followRedirects: false,
+        timeoutMs: options?.timeoutMs,
+        signal: options?.signal
+      },
+      this.readReadiness
+    )
+    return result.ok ? ok({ ...result.value, url: host }) : result
   }
 
   /**
@@ -682,43 +722,17 @@ export class RqliteClient implements RqliteClientLike {
    * @param trusted whether `peer` is a seed, whose answer may add nodes
    */
   private async discoverPeers(peer: string, trusted: boolean): Promise<boolean> {
-    const url = buildUrl(peer, "/nodes")
-    const provider = this.authProvider
-    let auth = provider === undefined ? this.staticAuthHeader : await this.authorization(provider)
-
-    const controller = new AbortController()
-    const timeoutId = setTimeout(() => {
-      controller.abort()
-    }, this.defaultTimeout)
-    const cleanup = linkSignals(controller, this.clientController.signal)
-
-    try {
-      let reauthed = false
-      for (;;) {
-        const response = await this.fetchFn(url, {
-          method: "GET",
-          headers: this.requestHeaders(auth, false),
-          signal: controller.signal,
-          redirect: "manual"
-        })
-        const refreshed = await this.maybeReauth(response.status, reauthed)
-        if (refreshed !== undefined) {
-          await discard(response)
-          reauthed = true
-          auth = refreshed
-          continue
+    const nodes = await this.send<unknown>(
+      { method: "GET", path: "/nodes", peers: [peer], maxRetries: 0, followRedirects: false },
+      async (response, url) => {
+        if (response.ok) {
+          return this.readJsonBody(response, url)
         }
-        if (!response.ok) {
-          await discard(response)
-          return false
-        }
-        const read = await readJson(response, this.maxResponseBytes, this.parse)
-        return read.ok && this.adoptPeers(read.value, trusted)
+        await discard(response)
+        return err(new ConnectionError("discovery failed", { url, status: response.status }))
       }
-    } finally {
-      clearTimeout(timeoutId)
-      cleanup()
-    }
+    )
+    return nodes.ok && this.adoptPeers(nodes.value, trusted)
   }
 
   /**
@@ -735,7 +749,6 @@ export class RqliteClient implements RqliteClientLike {
     if (nodes === undefined) {
       return false
     }
-    const scheme = this.config.tls === true ? "https" : "http"
     const known: string[] = []
     const discovered: string[] = []
     const insecure: string[] = []
@@ -744,7 +757,7 @@ export class RqliteClient implements RqliteClientLike {
       if (node.apiAddr === undefined || node.apiAddr.length === 0) {
         continue
       }
-      const url = normaliseBaseUrl(node.apiAddr, scheme)
+      const url = normaliseBaseUrl(node.apiAddr, this.scheme)
       const skipped = !hasAllowedScheme(url, this.allowedSchemes)
         ? insecure
         : !this.allowsPeerHost(url)
@@ -771,8 +784,7 @@ export class RqliteClient implements RqliteClientLike {
       this.logger.warn("peer_skipped_host", { peers: offHost })
     }
     const ordered = this.filterPeers(discovered)
-    const primary = this.baseUrl
-    const merged = [primary]
+    const merged = [this.seeds[0]]
     for (const url of [...ordered, ...this.seeds]) {
       if (!merged.includes(url)) {
         merged.push(url)
@@ -794,7 +806,7 @@ export class RqliteClient implements RqliteClientLike {
    * @returns the peers to rotate through after the primary, in order
    */
   private filterPeers(discovered: string[]): string[] {
-    const filter = this.config.peerFilter
+    const filter = this.peerFilter
     if (filter === undefined) {
       return discovered
     }
@@ -850,15 +862,29 @@ export class RqliteClient implements RqliteClientLike {
   }
 
   /** Resolve the `Authorization` header, reusing the cached provider result when present. */
-  private async authorization(provider: RqliteAuthProvider): Promise<string> {
-    return this.cachedAuthHeader ?? this.refreshAuthorization(provider)
+  private async authorization(
+    provider: RqliteAuthProvider
+  ): Promise<Result<string, AuthenticationError>> {
+    return this.cachedAuthHeader === undefined
+      ? this.refreshAuthorization(provider)
+      : ok(this.cachedAuthHeader)
   }
 
   /**
-   * Discard the cached credential and resolve a fresh one.
-   * Concurrent callers share a single provider invocation.
+   * Discard the cached credential and resolve a fresh one, unless a sibling already has: a 401 for
+   * a header that is no longer the cached one returns the cached one and leaves it in place.
+   * Concurrent callers share a single provider invocation. A provider that fails is reported as an
+   * `AuthenticationError`, never as a transport failure to retry.
+   * @param provider the credential provider
+   * @param rejected the header the server refused, if any
    */
-  private async refreshAuthorization(provider: RqliteAuthProvider): Promise<string> {
+  private async refreshAuthorization(
+    provider: RqliteAuthProvider,
+    rejected?: string
+  ): Promise<Result<string, AuthenticationError>> {
+    if (this.cachedAuthHeader !== undefined && this.cachedAuthHeader !== rejected) {
+      return ok(this.cachedAuthHeader)
+    }
     this.cachedAuthHeader = undefined
     this.refreshInFlight ??= this.resolveFromProvider(provider).finally(() => {
       this.refreshInFlight = undefined
@@ -866,22 +892,35 @@ export class RqliteClient implements RqliteClientLike {
     return this.refreshInFlight
   }
 
-  private async resolveFromProvider(provider: RqliteAuthProvider): Promise<string> {
-    const header = encodeBasicAuth(await provider())
-    this.cachedAuthHeader = header
-    return header
+  private async resolveFromProvider(
+    provider: RqliteAuthProvider
+  ): Promise<Result<string, AuthenticationError>> {
+    try {
+      const header = encodeBasicAuth(await provider())
+      this.cachedAuthHeader = header
+      return ok(header)
+    } catch (error) {
+      return err(new AuthenticationError("credential provider failed", { cause: error }))
+    }
   }
 
   /**
    * Re-resolve credentials after a rejected response.
    * Returns `undefined` when the response does not warrant a retry.
+   * @param status the response's HTTP status
+   * @param reauthed whether the call already re-authenticated once
+   * @param rejected the header the rejected request sent
    */
-  private async maybeReauth(status: number, reauthed: boolean): Promise<string | undefined> {
+  private async maybeReauth(
+    status: number,
+    reauthed: boolean,
+    rejected: string | undefined
+  ): Promise<Result<string, AuthenticationError> | undefined> {
     const provider = this.authProvider
     if (status !== 401 || reauthed || provider === undefined) {
       return undefined
     }
-    return this.refreshAuthorization(provider)
+    return this.refreshAuthorization(provider, rejected)
   }
 
   private requestHeaders(auth: string | undefined, json: boolean): Record<string, string> {
@@ -907,9 +946,6 @@ export class RqliteClient implements RqliteClientLike {
     response: Response,
     peer: string
   ): Promise<Result<string, ClientError> | undefined> {
-    if (!this.followRedirects) {
-      return undefined
-    }
     if (response.status !== 301 && response.status !== 307) {
       return undefined
     }
@@ -932,30 +968,69 @@ export class RqliteClient implements RqliteClientLike {
     return ok(validated)
   }
 
-  /** Execute an HTTP request against rqlite with redirect following, peer rotation, and retry. */
-  private async request<T>(options: HttpCall): Promise<Result<T, ClientError>> {
+  /** Send a data request and decode its JSON body. */
+  private async request<T>(call: HttpCall): Promise<Result<T, ClientError>> {
+    return this.send<T>({ ...call, discovers: true }, this.readJsonBody)
+  }
+
+  /** Interpret a response as JSON, or as the failure its status reports. */
+  private readonly readJsonBody = async <T>(
+    response: Response,
+    url: string
+  ): Promise<Result<T, ClientError>> =>
+    handleResponse<T>(response, url, this.maxResponseBytes, this.parse)
+
+  /** Interpret a `/readyz` response: 200 is ready, 503 is not ready, and anything else failed. */
+  private readonly readReadiness = async (
+    response: Response,
+    url: string
+  ): Promise<Result<Omit<ReadyResult, "url">, ClientError>> => {
+    if (response.status !== 200 && response.status !== 503) {
+      return err(await statusError(response, url))
+    }
+    const read = await readText(response, this.maxResponseBytes, false)
+    if (!read.ok) {
+      return err(new ConnectionError("response too large", { url }))
+    }
+    return ok({ ready: response.status === 200, isLeader: read.text.includes("[Leader]") })
+  }
+
+  /**
+   * Send one HTTP call: the only place that picks peers, retries with backoff, bounds attempts,
+   * links abort signals, follows leader redirects and re-authenticates.
+   * @param call the request, and any limits on how it is sent
+   * @param interpret turns the final response into the call's result
+   * @returns the interpreted result, or the last failure
+   */
+  private async send<T>(call: HttpCall, interpret: Interpret<T>): Promise<Result<T, ClientError>> {
     if (this._destroyed) {
       return err(new ConnectionError("client is destroyed", { reason: "destroyed" }))
     }
 
-    const timeout = options.timeoutMs ?? this.defaultTimeout
+    const timeout = call.timeoutMs ?? this.defaultTimeout
+    const maxRetries = call.maxRetries ?? this.maxRetries
+    const followRedirects = call.followRedirects ?? this.followRedirects
 
     // Static credentials resolve without awaiting, so their request path is unchanged.
     const provider = this.authProvider
-    let auth = provider === undefined ? this.staticAuthHeader : await this.authorization(provider)
+    let auth = this.staticAuthHeader
+    if (provider !== undefined) {
+      const resolved = await this.authorization(provider)
+      if (!resolved.ok) {
+        return resolved
+      }
+      auth = resolved.value
+    }
 
-    const encoded = encodeBody(options.body)
+    const encoded = encodeBody(call.body)
     if (!encoded.ok) {
       return encoded
     }
-    const bodyStr = encoded.value
     let lastError: ClientError | undefined
     let redirects = 0
 
-    // Track which peer we are on and how many attempts we've made across all peers.
-    // Strategy: try each peer in order, up to maxRetries network failures total,
-    // advancing to the next peer after each failure.
-    const { peers } = this
+    // Try each peer in order, moving to the next after each failure, up to maxRetries failures.
+    const peers = call.peers ?? this.peers
     let peerIndex = 0
     let attemptCount = 0
 
@@ -963,204 +1038,86 @@ export class RqliteClient implements RqliteClientLike {
     let redirectUrl: string | undefined
     let reauthed = false
 
-    while (attemptCount <= this.maxRetries && redirects <= this.maxRedirects) {
+    while (attemptCount <= maxRetries && redirects <= this.maxRedirects) {
       const peer = peers[peerIndex % peers.length]
-      const baseUrl = redirectUrl ?? peer
-      const url = buildUrl(baseUrl, options.path, options.params)
-
-      // Rebuilt per attempt so a refreshed credential never rewrites an earlier request.
-      const headers = this.requestHeaders(auth, options.body !== undefined)
+      const url = buildUrl(redirectUrl ?? peer, call.path, call.params)
 
       if (attemptCount > 0 && redirectUrl === undefined && lastError !== undefined) {
         const delay = jitteredDelay(this.retryBaseDelayMs, attemptCount - 1)
-        if (!(await sleep(delay, this.clientController.signal, options.signal))) {
-          return err(this.stopped(url, options.signal) ?? lastError)
+        if (!(await sleep(delay, this.clientController.signal, call.signal))) {
+          return err(this.stopped(url, call.signal) ?? lastError)
         }
       }
+
+      // Read per attempt, so a retry sends the credential a sibling request refreshed meanwhile.
+      if (provider !== undefined) {
+        auth = this.cachedAuthHeader ?? auth
+      }
+      const headers = this.requestHeaders(auth, call.body !== undefined)
 
       const controller = new AbortController()
       const timeoutId = setTimeout(() => {
         controller.abort()
       }, timeout)
 
-      const cleanup = linkSignals(controller, this.clientController.signal, options.signal)
+      const cleanup = linkSignals(controller, this.clientController.signal, call.signal)
 
       try {
         const response = await this.fetchFn(url, {
-          method: options.method,
+          method: call.method,
           headers,
-          body: bodyStr,
+          body: encoded.value,
           signal: controller.signal,
           redirect: "manual"
         })
 
         // Handle leader redirects (301/307)
-        const redirectResult = await this.maybeRedirect(response, peer)
-        if (redirectResult !== undefined) {
-          if (!redirectResult.ok) {
-            return redirectResult
+        const redirect = followRedirects ? await this.maybeRedirect(response, peer) : undefined
+        if (redirect !== undefined) {
+          if (!redirect.ok) {
+            return redirect
           }
-          redirectUrl = redirectResult.value
+          redirectUrl = redirect.value
           lastError = new ConnectionError("leader redirect", { url: redirectUrl })
           redirects++
           continue
         }
 
         // A rotated credential is adopted here: re-resolve once and replay the request.
-        const refreshed = await this.maybeReauth(response.status, reauthed)
+        const refreshed = await this.maybeReauth(response.status, reauthed, auth)
         if (refreshed !== undefined) {
           await discard(response)
+          if (!refreshed.ok) {
+            return refreshed
+          }
           reauthed = true
-          auth = refreshed
+          auth = refreshed.value
           continue
         }
 
-        const result = await handleResponse<T>(response, url, this.maxResponseBytes, this.parse)
+        const result = await interpret(response, url)
 
         // On success, refresh the peer list in the background when it's due.
-        if (result.ok) {
-          redirectUrl = undefined
+        if (result.ok && call.discovers === true) {
           this.maybeDiscover(peer, peerIndex > 0)
         }
 
         return result
       } catch (error) {
-        const stopped = this.stopped(url, options.signal)
+        const stopped = this.stopped(url, call.signal)
         if (stopped !== undefined) {
           return err(stopped)
         }
-        lastError = mapFetchError(error, url)
+        // Only the attempt's own timer is left to have aborted it.
+        lastError = mapFetchError(error, url, controller.signal.aborted)
         // A write that may have reached the server is never sent again: a
         // timed-out write can already be applied, and a second send applies
         // it twice.
-        if (!retryable(options, error)) {
+        if (!retryable(call, error)) {
           return err(lastError)
         }
         redirectUrl = undefined
         // Advance to the next peer (wrapping around), then increment attempt count.
-        peerIndex = (peerIndex + 1) % peers.length
-        attemptCount++
-      } finally {
-        clearTimeout(timeoutId)
-        cleanup()
-      }
-    }
-
-    if (redirects > this.maxRedirects && redirectUrl !== undefined) {
-      return err(
-        new ConnectionError(`too many redirects: ${String(redirects)}, last to ${redirectUrl}`, {
-          url: redirectUrl
-        })
-      )
-    }
-    return err(lastError ?? new ConnectionError("max retries exceeded"))
-  }
-
-  /**
-   * Send a GET request to a text endpoint (e.g. `/readyz`) and parse the ready state.
-   *
-   * Unlike `request()`, this treats HTTP 503 as a valid "not ready" response
-   * rather than an error. Includes retry and redirect support.
-   */
-  private async requestText(
-    path: string,
-    params?: Record<string, string>,
-    signal?: AbortSignal
-  ): Promise<Result<ReadyResult, ClientError>> {
-    if (this._destroyed) {
-      return err(new ConnectionError("client is destroyed", { reason: "destroyed" }))
-    }
-
-    const timeout = this.defaultTimeout
-
-    // Static credentials resolve without awaiting, so their request path is unchanged.
-    const provider = this.authProvider
-    let auth = provider === undefined ? this.staticAuthHeader : await this.authorization(provider)
-
-    let lastError: ClientError | undefined
-    let redirects = 0
-
-    const { peers } = this
-    let peerIndex = 0
-    let attemptCount = 0
-    let redirectUrl: string | undefined
-    let reauthed = false
-
-    while (attemptCount <= this.maxRetries && redirects <= this.maxRedirects) {
-      const peer = peers[peerIndex % peers.length]
-      const baseUrl = redirectUrl ?? peer
-      const url = buildUrl(baseUrl, path, params)
-
-      // Rebuilt per attempt so a refreshed credential never rewrites an earlier request.
-      const headers = this.requestHeaders(auth, false)
-
-      if (attemptCount > 0 && redirectUrl === undefined && lastError !== undefined) {
-        const delay = jitteredDelay(this.retryBaseDelayMs, attemptCount - 1)
-        if (!(await sleep(delay, this.clientController.signal, signal))) {
-          return err(this.stopped(url, signal) ?? lastError)
-        }
-      }
-
-      const controller = new AbortController()
-      const timeoutId = setTimeout(() => {
-        controller.abort()
-      }, timeout)
-
-      const cleanup = linkSignals(controller, this.clientController.signal, signal)
-
-      try {
-        const response = await this.fetchFn(url, {
-          method: "GET",
-          headers,
-          signal: controller.signal,
-          redirect: "manual"
-        })
-
-        // Handle leader redirects
-        const redirectResult = await this.maybeRedirect(response, peer)
-        if (redirectResult !== undefined) {
-          if (!redirectResult.ok) {
-            return redirectResult
-          }
-          redirectUrl = redirectResult.value
-          lastError = new ConnectionError("leader redirect", { url: redirectUrl })
-          redirects++
-          continue
-        }
-
-        if (response.status === 401 || response.status === 403) {
-          await discard(response)
-        }
-        if (response.status === 401) {
-          const refreshed = await this.maybeReauth(response.status, reauthed)
-          if (refreshed !== undefined) {
-            reauthed = true
-            auth = refreshed
-            continue
-          }
-          return err(new AuthenticationError("unauthorized"))
-        }
-
-        if (response.status === 403) {
-          return err(new AuthenticationError("forbidden"))
-        }
-
-        const read = await readText(response, this.maxResponseBytes, false)
-        if (!read.ok) {
-          return err(new ConnectionError("response too large", { url }))
-        }
-        const body = read.text
-        const ready = response.status === 200
-        const isLeader = body.includes("[Leader]")
-
-        return ok({ ready, isLeader })
-      } catch (error) {
-        const stopped = this.stopped(url, signal)
-        if (stopped !== undefined) {
-          return err(stopped)
-        }
-        lastError = mapFetchError(error, url)
-        redirectUrl = undefined
         peerIndex = (peerIndex + 1) % peers.length
         attemptCount++
       } finally {
@@ -1542,55 +1499,57 @@ function jitteredDelay(baseDelay: number, attempt: number): number {
   return Math.round(delay * (0.5 + Math.random() * 0.5))
 }
 
-/** Handle a fetch Response and map to Result. */
+/**
+ * The error for a response whose status isn't the one the call wanted. Reads the start of the body
+ * for `ConnectionError.body`, except on an auth failure.
+ * @param response the response
+ * @param url the URL that answered
+ * @returns the error
+ */
+async function statusError(response: Response, url: string): Promise<ClientError> {
+  if (response.status === 401 || response.status === 403) {
+    await discard(response)
+    return new AuthenticationError(response.status === 401 ? "unauthorized" : "forbidden")
+  }
+  const read = await readText(response, ERROR_BODY_BYTES, true).catch((error: unknown) => {
+    // An abort mid-body is the request's timeout, cancel or destroy; anything else just loses
+    // the body.
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw error
+    }
+    return undefined
+  })
+  const body = read?.ok === true && read.text !== "" ? read.text : undefined
+  return new ConnectionError(`rqlite returned HTTP ${String(response.status)}`, {
+    url,
+    body,
+    status: response.status
+  })
+}
+
+/**
+ * Decode a response's JSON body, or map its failure status to an error. Rejects when the body can't
+ * be read, so the caller treats it as a transport failure.
+ */
 async function handleResponse<T>(
   response: Response,
   url: string,
   maxBytes: number,
   parse: JsonParser | undefined
 ): Promise<Result<T, ClientError>> {
-  if (response.status === 401) {
-    await discard(response)
-    return err(new AuthenticationError("unauthorized"))
-  }
-
-  if (response.status === 403) {
-    await discard(response)
-    return err(new AuthenticationError("forbidden"))
-  }
-
   if (!response.ok) {
-    const read = await readText(response, ERROR_BODY_BYTES, true).catch((error: unknown) => {
-      // An abort mid-body is the request's timeout, cancel or destroy; anything else just loses
-      // the body.
-      if (error instanceof DOMException && error.name === "AbortError") {
-        throw error
-      }
-      return undefined
-    })
-    const body = read?.ok === true && read.text !== "" ? read.text : undefined
-    return err(
-      new ConnectionError(`rqlite returned HTTP ${String(response.status)}`, {
-        url,
-        body,
-        status: response.status
-      })
-    )
+    return err(await statusError(response, url))
   }
 
-  try {
-    const read = await readJson(response, maxBytes, parse)
-    if (!read.ok) {
-      return err(new ConnectionError("response too large", { url }))
-    }
+  const read = await readJson(response, maxBytes, parse)
+  if (read.ok) {
     return ok(read.value as T)
-  } catch (error) {
-    // An abort while reading the body is the request's timeout, cancel or destroy, not bad JSON.
-    if (error instanceof DOMException && error.name === "AbortError") {
-      throw error
-    }
-    return err(new ConnectionError("failed to parse response as JSON", { url, cause: error }))
   }
+  return err(
+    read.cause === undefined
+      ? new ConnectionError("response too large", { url })
+      : new ConnectionError("failed to parse response as JSON", { url, cause: read.cause })
+  )
 }
 
 type BodyRead = { ok: true; text: string } | { ok: false }
@@ -1697,23 +1656,29 @@ type JsonParser = (text: string) => unknown
  * @param response the response to read
  * @param maxBytes the most bytes read
  * @param parse decodes the body text; `undefined` for the native `JSON.parse`
- * @returns the parsed value, or `ok: false` when the body is longer than `maxBytes`
- * @throws {SyntaxError} when the body is not JSON
+ * @returns the parsed value, or `ok: false` with the parse error as `cause` for a complete body that
+ *   isn't JSON, and with no `cause` for one longer than `maxBytes`
+ * @throws the transport's error when the body can't be read to its end
  */
 async function readJson(
   response: Response,
   maxBytes: number,
   parse: JsonParser | undefined
-): Promise<{ ok: true; value: unknown } | { ok: false }> {
-  // A custom fetch may hand back a response with no body stream, and only text() and json().
-  const stream = response.body as ReadableStream<Uint8Array> | null | undefined
-  if (stream === null || stream === undefined) {
-    const value: unknown =
-      parse === undefined ? await response.json() : parse(await response.text())
-    return { ok: true, value }
+): Promise<{ ok: true; value: unknown } | { ok: false; cause?: SyntaxError }> {
+  try {
+    // A custom fetch may hand back a response with no body stream, and only text() and json().
+    const stream = response.body as ReadableStream<Uint8Array> | null | undefined
+    if ((stream === null || stream === undefined) && parse === undefined) {
+      return { ok: true, value: await response.json() }
+    }
+    const read = await readText(response, maxBytes, false)
+    return read.ok ? { ok: true, value: (parse ?? JSON.parse)(read.text) } : read
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      return { ok: false, cause: error }
+    }
+    throw error
   }
-  const read = await readText(response, maxBytes, false)
-  return read.ok ? { ok: true, value: (parse ?? JSON.parse)(read.text) } : read
 }
 
 /** Error codes that prove a request never reached a server (Bun and Node spellings). */
@@ -1751,9 +1716,15 @@ function retryable(options: HttpCall, error: unknown): boolean {
   return options.idempotent !== false || neverSent(error)
 }
 
-/** Map a fetch error (network, timeout, etc.) to a ConnectionError. */
-function mapFetchError(error: unknown, url: string): ConnectionError {
-  if (error instanceof DOMException && error.name === "AbortError") {
+/**
+ * Map a failed fetch or body read to a ConnectionError.
+ * @param error what the runtime threw
+ * @param url the URL of the attempt
+ * @param timedOut whether the attempt's timer had fired
+ * @returns the error, with the runtime's as its `cause`
+ */
+function mapFetchError(error: unknown, url: string, timedOut: boolean): ConnectionError {
+  if (timedOut || (error instanceof DOMException && error.name === "AbortError")) {
     return new ConnectionError("request timed out", {
       url,
       cause: error,
@@ -1859,9 +1830,9 @@ function executeResult(item: RqliteExecuteResultItem): ExecuteResult {
 /** Add `timings` to a request's query parameters when the client asks rqlite for timings. */
 function withTimings(
   params: Record<string, string> | undefined,
-  config: RqliteConfig
+  defaults: CallDefaults
 ): Record<string, string> | undefined {
-  return config.timings === true ? { ...params, timings: "" } : params
+  return defaults.timings === true ? { ...params, timings: "" } : params
 }
 
 /** Build query parameters for execute requests. */
@@ -1984,9 +1955,9 @@ type RqliteQueryResultItem = RqliteItemError & {
 /** Build query parameters for query requests. */
 function buildQueryParams(
   options: QueryOptions | undefined,
-  config: RqliteConfig
+  defaults: CallDefaults
 ): Record<string, string> | undefined {
-  const params = readParams(options, config)
+  const params = readParams(options, defaults)
   if (options?.associative === true) {
     params.associative = ""
   }
@@ -1997,15 +1968,15 @@ function buildQueryParams(
  * The read parameters every reading call sends: the consistency level and freshness, each from the
  * call or else the client's default.
  * @param options the call's read options
- * @param config the client config, for defaults
+ * @param defaults the client-wide defaults
  * @returns the query parameters
  */
 function readParams(
   options: ReadOptions | undefined,
-  config: RqliteConfig
+  defaults: CallDefaults
 ): Record<string, string> {
-  const level = options?.level ?? config.consistencyLevel
-  const freshness = options?.freshness === undefined ? config.freshness : options.freshness
+  const level = options?.level ?? defaults.consistencyLevel
+  const freshness = options?.freshness === undefined ? defaults.freshness : options.freshness
   const params: Record<string, string> = {}
   if (level !== undefined) {
     params.level = level
@@ -2076,10 +2047,10 @@ type RqliteRequestResultItem = RqliteItemError & {
 /** Build query parameters for unified request operations. */
 function buildRequestParams(
   options: RequestBatchOptions | undefined,
-  config: RqliteConfig
+  defaults: CallDefaults
 ): Record<string, string> | undefined {
   const params: Record<string, string> = options?.transaction === true ? { transaction: "" } : {}
-  Object.assign(params, readParams(options, config))
+  Object.assign(params, readParams(options, defaults))
   return Object.keys(params).length > 0 ? params : undefined
 }
 
