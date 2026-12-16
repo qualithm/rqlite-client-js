@@ -539,7 +539,11 @@ export class RqliteClient implements RqliteClientLike {
   }
 
   /**
-   * Check if the connected rqlite node is ready to accept requests.
+   * Check if the configured node (`host`) is ready to accept requests.
+   *
+   * Asks that node alone, once: it never moves to another peer, retries or follows a redirect, so
+   * the answer is always about `host`. Bound it with `timeoutMs`. To ask about another node, build
+   * a client for it; to see every node, use `nodes()`.
    *
    * Calls the `/readyz` endpoint which returns HTTP 200 if the node is ready,
    * or HTTP 503 if not; any other status is an error. The `noleader` query parameter allows checking readiness
@@ -549,7 +553,7 @@ export class RqliteClient implements RqliteClientLike {
    * ```ts
    * const result = await client.ready()
    * if (result.ok && result.value.ready) {
-   *   console.log("node is ready, leader:", result.value.isLeader)
+   *   console.log(result.value.url, "is ready")
    * }
    * ```
    */
@@ -558,16 +562,21 @@ export class RqliteClient implements RqliteClientLike {
     if (options?.noleader === true) {
       params.noleader = ""
     }
-    return this.send(
+    const [host] = this.seeds
+    const result = await this.send(
       {
         method: "GET",
         path: "/readyz",
         params,
+        peers: [host],
+        maxRetries: 0,
+        followRedirects: false,
         timeoutMs: options?.timeoutMs,
         signal: options?.signal
       },
       this.readReadiness
     )
+    return result.ok ? ok({ ...result.value, url: host }) : result
   }
 
   /**
@@ -975,7 +984,7 @@ export class RqliteClient implements RqliteClientLike {
   private readonly readReadiness = async (
     response: Response,
     url: string
-  ): Promise<Result<ReadyResult, ClientError>> => {
+  ): Promise<Result<Omit<ReadyResult, "url">, ClientError>> => {
     if (response.status !== 200 && response.status !== 503) {
       return err(await statusError(response, url))
     }

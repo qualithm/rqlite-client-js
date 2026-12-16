@@ -457,6 +457,8 @@ export type ReadyResult = {
   ready: boolean
   /** Whether the node is the leader. */
   isLeader: boolean
+  /** The base URL of the node that answered: always the configured `host`. */
+  url: string
 }
 
 // =============================================================================
@@ -536,7 +538,7 @@ export type RqliteClientLike = {
   status: () => Promise<Result<Record<string, unknown>, RqliteClientError>>
   /** Read the node's rqlite version. */
   serverVersion: () => Promise<Result<string | undefined, RqliteClientError>>
-  /** Check the node's `/readyz`. */
+  /** Check the configured node's `/readyz`, without failover. */
   ready: (options?: ReadyOptions) => Promise<Result<ReadyResult, RqliteClientError>>
   /** List the cluster's nodes. */
   nodes: (options?: NodesOptions) => Promise<Result<ClusterNode[], RqliteClientError>>
