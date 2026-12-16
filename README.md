@@ -304,6 +304,17 @@ import { real } from "@qualithm/rqlite-client"
 await client.query("SELECT ? / 2", [real(3)]) // 1.5
 ```
 
+#### BLOBs
+
+Bind bytes as a `Uint8Array`. Every BLOB in a result, in query rows and in `RETURNING` rows, reads
+back as a `Uint8Array`.
+
+```ts
+await client.execute("INSERT INTO file(hash) VALUES(?)", [new Uint8Array([0, 1, 2, 255])])
+const result = await client.query("SELECT hash FROM file")
+// result.value.values → [[Uint8Array [0, 1, 2, 255]]]
+```
+
 #### Values That Can't Be Bound
 
 JSON has no NaN, infinity or `undefined`, and would carry each as NULL. A statement holding one, or

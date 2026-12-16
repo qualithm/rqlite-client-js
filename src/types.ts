@@ -259,6 +259,9 @@ export type FetchFunction = (input: string | URL | Request, init?: RequestInit) 
  * A whole `number` binds as INTEGER, even one computed as a float, so `SELECT ? / 2` with `3`
  * returns 1. Wrap it with `real()` to bind it as REAL.
  *
+ * A `Uint8Array` (or a Node.js `Buffer`) binds as a BLOB, and every BLOB in a result reads back as a
+ * `Uint8Array`, whatever the column's declared type.
+ *
  * There is no date type. SQLite's date functions (`datetime('now')` and the rest) produce and
  * compare UTC text in `YYYY-MM-DD HH:MM:SS` form, so bind a time in that form, never
  * `Date.toISOString()`: an ISO value compares as text against that form and lands on the wrong
