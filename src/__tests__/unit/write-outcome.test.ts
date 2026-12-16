@@ -133,7 +133,7 @@ describe("read outcome", () => {
   })
 })
 
-describe("an empty execute response", () => {
+describe("a queued write's reply without a sequence number", () => {
   it("has an unknown outcome", async () => {
     vi.stubGlobal("fetch", vi.fn(answer('{"results":[]}')))
 

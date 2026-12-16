@@ -17,7 +17,7 @@ type MockResponseInit = {
 
 function mockFetch(response: MockResponseInit): ReturnType<typeof vi.fn> {
   const json = vi.fn().mockResolvedValue(response.data ?? {})
-  const text = vi.fn().mockResolvedValue(response.text ?? "")
+  const text = vi.fn().mockResolvedValue(response.text ?? JSON.stringify(response.data ?? {}))
   const fetchMock = vi.fn().mockResolvedValue({
     ok: response.ok,
     status: response.status,
@@ -136,23 +136,6 @@ describe("RqliteClient execute", () => {
       if (!result.ok) {
         expect(ConnectionError.isError(result.error)).toBe(true)
         expect(result.error.message).toBe("execute response has 0 results for 1 statements")
-      }
-    })
-
-    it("returns ConnectionError on an empty response to a queued write", async () => {
-      mockFetch({
-        ok: true,
-        status: 200,
-        data: { results: [], sequence_number: 7 }
-      })
-      const client = createClient()
-
-      const result = await client.execute("INSERT INTO foo VALUES(1)", undefined, { queue: true })
-
-      expect(isErr(result)).toBe(true)
-      if (!result.ok) {
-        expect(ConnectionError.isError(result.error)).toBe(true)
-        expect(result.error.message).toBe("empty execute response")
       }
     })
 
@@ -303,7 +286,7 @@ describe("RqliteClient execute", () => {
 
       expect(isOk(result)).toBe(true)
       if (result.ok) {
-        expect(result.value).toEqual([])
+        expect(result.value).toEqual({ queued: true, sequenceNumber: "7" })
       }
       const url = fetchMock.mock.calls[0]?.[0] as string
       expect(url).toContain("transaction=")

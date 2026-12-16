@@ -236,12 +236,20 @@ const batch = await client.executeBatch(
   { transaction: true }
 )
 
-// Queue mode — returns immediately, write applied asynchronously
-await client.execute("INSERT INTO foo(name) VALUES(?)", ["queued"], { queue: true })
+// Queue mode — returns once rqlite accepts the write, which it applies later
+const queued = await client.execute("INSERT INTO foo(name) VALUES(?)", ["queued"], { queue: true })
+if (queued.ok) {
+  console.log(queued.value.sequenceNumber) // "1653314298877648934"
+}
 
 // Wait mode — block until the queue flushes this write; success doesn't mean the write succeeded
 await client.execute("INSERT INTO foo(name) VALUES(?)", ["waited"], { queue: true, wait: true })
 ```
+
+A queued write returns `{ queued: true, sequenceNumber }`, one for a whole batch, and no row counts
+or IDs: rqlite hasn't run it yet, and only logs a statement that fails later. If a `wait` outlasts
+the server's limit, just under the request timeout, the write is still queued: the call returns a
+`QueryError` with `outcomeUnknown` set, so don't send it again blindly.
 
 #### Partial Batches
 
