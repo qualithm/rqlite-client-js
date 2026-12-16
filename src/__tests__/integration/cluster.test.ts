@@ -102,11 +102,11 @@ describe("rqlite cluster", () => {
     }
   })
 
-  it("reports a stopped node as unreachable from ready()", async () => {
+  it("reports a stopped node as unreachable from ready(), whatever its peers say", async () => {
     const stopped = followers[1]
     cluster.stop(stopped)
     try {
-      const result = await clientFor(stopped, { maxRetries: 1, retryBaseDelayMs: 10 }).ready()
+      const result = await clientFor(stopped, { hosts: [cluster.host(leader)] }).ready()
 
       expect(isErr(result)).toBe(true)
       if (!result.ok) {
