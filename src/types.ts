@@ -492,11 +492,14 @@ export type ReadyOptions = CallOptions & {
 }
 
 /** Options for {@link RqliteClientLike.nodes}. */
-export type NodesOptions = {
+export type NodesOptions = CallOptions & {
   /** Include non-voting (read-only) nodes. */
   nonvoters?: boolean
-  /** Abort signal to cancel the request. */
-  signal?: AbortSignal
+  /**
+   * How long the answering node waits for each other node before it reports it unreachable, in
+   * whole milliseconds. Defaults to four fifths of the call's timeout; keep it under that timeout.
+   */
+  probeTimeoutMs?: number
 }
 
 /**

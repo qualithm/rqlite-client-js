@@ -765,7 +765,7 @@ describe("leader redirect pinning", () => {
       }
       expect(callsTo(fetchMock, "evil.example:4001")).toEqual([])
       expect(nodesCallsOf(fetchMock)).toEqual(
-        clusterDiscovery ? ["http://localhost:4001/nodes"] : []
+        clusterDiscovery ? ["http://localhost:4001/nodes?timeout=8000ms&retries=0"] : []
       )
     }
   )
@@ -794,7 +794,9 @@ describe("leader redirect pinning", () => {
     const client = new RqliteClient({ host: "localhost:4001", auth: AUTH })
 
     expect((await client.query("SELECT 1")).ok).toBe(true)
-    expect(nodesCallsOf(fetchMock)).toEqual(["http://localhost:4001/nodes"])
+    expect(nodesCallsOf(fetchMock)).toEqual([
+      "http://localhost:4001/nodes?timeout=8000ms&retries=0"
+    ])
     expect(callsTo(fetchMock, "localhost:4003")).toEqual(["http://localhost:4003/db/query"])
   })
 
@@ -825,7 +827,9 @@ describe("leader redirect pinning", () => {
       expect(nodesCallsOf(fetchMock)).toHaveLength(1)
     })
     await settled(client)
-    expect(nodesCallsOf(fetchMock)).toEqual(["http://localhost:4001/nodes"])
+    expect(nodesCallsOf(fetchMock)).toEqual([
+      "http://localhost:4001/nodes?timeout=8000ms&retries=0"
+    ])
   })
 
   it("waits for a running discovery before refusing an unknown redirect target", async () => {
@@ -915,7 +919,9 @@ describe("leader redirect pinning", () => {
     if (!result.ok) {
       expect(result.error.message).toBe("redirect to unknown host")
     }
-    expect(nodesCallsOf(fetchMock)).toContain("http://localhost:4003/nodes")
+    expect(nodesCallsOf(fetchMock)).toContain(
+      "http://localhost:4003/nodes?timeout=8000ms&retries=0"
+    )
     expect((client as unknown as { peers: string[] }).peers).not.toContain(
       "http://evil.example:4001"
     )
