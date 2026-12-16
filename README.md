@@ -467,6 +467,10 @@ if (nodes.ok) {
   }
 }
 
+// The answering node probes the others first and reports one that hangs as unreachable, with its
+// error. It waits probeTimeoutMs for each, by default four fifths of the call's timeout.
+await client.nodes({ probeTimeoutMs: 2_000 })
+
 // Full node status
 const status = await client.status()
 ```
