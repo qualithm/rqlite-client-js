@@ -76,6 +76,31 @@ type HttpCall = {
  */
 type Interpret<T> = (response: Response, url: string) => Promise<Result<T, ClientError>>
 
+/**
+ * Whether a failed attempt may be sent again: `transient` counts against `maxRetries`, and `leader`
+ * (the cluster has no leader yet, so nothing was applied) only against the retry budget.
+ */
+type Retry = "never" | "transient" | "leader"
+
+/** Where and how one attempt of a call goes. */
+type AttemptTarget = {
+  url: string
+  /** The peer-list node the call is on, which `url` leaves after a redirect. */
+  peer: string
+  auth: string | undefined
+  body: string | undefined
+  timeoutMs: number
+  followRedirects: boolean
+  reauthed: boolean
+}
+
+/** What one attempt of a call led to. */
+type AttemptStep<T> =
+  | { kind: "done"; result: Result<T, ClientError> }
+  | { kind: "redirect"; url: string }
+  | { kind: "reauthenticated"; header: string }
+  | { kind: "failed"; error: ClientError; retry: Retry }
+
 /** The client-wide defaults a read or write falls back to. */
 type CallDefaults = Pick<RqliteConfig, "consistencyLevel" | "freshness" | "timings">
 
@@ -103,6 +128,10 @@ const FAILOVER_DISCOVERY_GAP_MS = 1_000
 
 /** Default base delay in milliseconds for exponential backoff. */
 const DEFAULT_RETRY_BASE_DELAY = 100
+/** The longest backoff, unless the base delay is longer. */
+const MAX_RETRY_DELAY_MS = 1_000
+/** The least a call may spend on retries by default: enough to outlast a leader election. */
+const DEFAULT_RETRY_BUDGET_MS = 5_000
 
 /** Logger used when the caller supplies none: drops every event. */
 const NOOP_LOGGER: RqliteLogger = {
@@ -123,6 +152,7 @@ export class RqliteClient implements RqliteClientLike {
   private readonly maxRetries: number
   private readonly maxRedirects: number
   private readonly retryBaseDelayMs: number
+  private readonly retryBudgetMs: number | undefined
   private readonly fetchFn: FetchFunction
   private readonly clientController: AbortController
   private readonly clusterDiscovery: boolean
@@ -172,6 +202,7 @@ export class RqliteClient implements RqliteClientLike {
     this.maxRetries = config.maxRetries ?? DEFAULT_MAX_RETRIES
     this.maxRedirects = config.maxRedirects ?? DEFAULT_MAX_REDIRECTS
     this.retryBaseDelayMs = config.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY
+    this.retryBudgetMs = config.retryBudgetMs
     this.fetchFn = config.fetch ?? globalThis.fetch
     this.clientController = new AbortController()
     this.clusterDiscovery = config.clusterDiscovery ?? true
@@ -1040,133 +1071,156 @@ export class RqliteClient implements RqliteClientLike {
       return err(new ConnectionError("client is destroyed", { reason: "destroyed" }))
     }
 
-    const timeout = call.timeoutMs ?? this.defaultTimeout
-    const maxRetries = call.maxRetries ?? this.maxRetries
-    const followRedirects = call.followRedirects ?? this.followRedirects
+    const plan = new RetryPlan(
+      call.maxRetries ?? this.maxRetries,
+      this.retryBaseDelayMs,
+      call.timeoutMs ?? this.defaultTimeout,
+      this.retryBudgetMs
+    )
 
-    // Static credentials resolve without awaiting, so their request path is unchanged.
+    // Static credentials resolve without awaiting, so the first fetch starts in the caller's tick.
     const provider = this.authProvider
-    let auth = this.staticAuthHeader
-    if (provider !== undefined) {
-      const resolved = await this.authorization(provider)
-      if (!resolved.ok) {
-        return resolved
-      }
-      auth = resolved.value
+    const resolved =
+      provider === undefined ? ok(this.staticAuthHeader) : await this.authorization(provider)
+    if (!resolved.ok) {
+      return resolved
     }
+    let auth = resolved.value
 
     const encoded = encodeBody(call.body)
     if (!encoded.ok) {
       return encoded
     }
-    let lastError: ClientError | undefined
-    let redirects = 0
 
-    // Try each peer in order, moving to the next after each failure, up to maxRetries failures.
+    // Try each peer in order, moving to the next after each failure.
     const peers = call.peers ?? this.peers
     let peerIndex = 0
-    let attemptCount = 0
-
+    let redirects = 0
     // A redirect target may point outside the peer list — track it separately.
     let redirectUrl: string | undefined
     let reauthed = false
 
-    while (attemptCount <= maxRetries && redirects <= this.maxRedirects) {
-      const peer = peers[peerIndex % peers.length]
+    for (;;) {
+      const peer = peers[peerIndex]
       const url = buildUrl(redirectUrl ?? peer, call.path, call.params)
-
-      if (attemptCount > 0 && redirectUrl === undefined && lastError !== undefined) {
-        const delay = jitteredDelay(this.retryBaseDelayMs, attemptCount - 1)
-        if (!(await sleep(delay, this.clientController.signal, call.signal))) {
-          return err(this.stopped(url, call.signal) ?? lastError)
-        }
-      }
-
       // Read per attempt, so a retry sends the credential a sibling request refreshed meanwhile.
-      if (provider !== undefined) {
-        auth = this.cachedAuthHeader ?? auth
+      auth = this.cachedAuthHeader ?? auth
+      const step = await this.attempt(call, interpret, {
+        url,
+        peer,
+        auth,
+        body: encoded.value,
+        timeoutMs: plan.attemptTimeoutMs(),
+        followRedirects: call.followRedirects ?? this.followRedirects,
+        reauthed
+      })
+
+      if (step.kind === "redirect") {
+        if (++redirects > this.maxRedirects) {
+          return err(
+            new ConnectionError(`too many redirects: ${String(redirects)}, last to ${step.url}`, {
+              url: step.url
+            })
+          )
+        }
+        redirectUrl = step.url
+        continue
       }
-      const headers = this.requestHeaders(auth, call.body !== undefined)
-
-      const controller = new AbortController()
-      const timeoutId = setTimeout(() => {
-        controller.abort()
-      }, timeout)
-
-      const cleanup = linkSignals(controller, this.clientController.signal, call.signal)
-
-      try {
-        const response = await this.fetchFn(url, {
-          method: call.method,
-          headers,
-          body: encoded.value,
-          signal: controller.signal,
-          redirect: "manual"
-        })
-
-        // Handle leader redirects (301/307)
-        const redirect = followRedirects ? await this.maybeRedirect(response, peer) : undefined
-        if (redirect !== undefined) {
-          if (!redirect.ok) {
-            return redirect
-          }
-          redirectUrl = redirect.value
-          lastError = new ConnectionError("leader redirect", { url: redirectUrl })
-          redirects++
-          continue
-        }
-
-        // A rotated credential is adopted here: re-resolve once and replay the request.
-        const refreshed = await this.maybeReauth(response.status, reauthed, auth)
-        if (refreshed !== undefined) {
-          await discard(response)
-          if (!refreshed.ok) {
-            return refreshed
-          }
-          reauthed = true
-          auth = refreshed.value
-          continue
-        }
-
-        const result = await interpret(response, url)
-
+      if (step.kind === "reauthenticated") {
+        reauthed = true
+        auth = step.header
+        continue
+      }
+      if (step.kind === "done") {
         // On success, refresh the peer list in the background when it's due.
-        if (result.ok && call.discovers === true) {
+        if (step.result.ok && call.discovers === true) {
           this.maybeDiscover(peer, peerIndex > 0)
         }
-
-        return result
-      } catch (error) {
-        const stopped = this.stopped(url, call.signal)
-        if (stopped !== undefined) {
-          return err(stopped)
-        }
-        // Only the attempt's own timer is left to have aborted it.
-        lastError = mapFetchError(error, url, controller.signal.aborted)
-        // A write that may have reached the server is never sent again: a
-        // timed-out write can already be applied, and a second send applies
-        // it twice.
-        if (!retryable(call, error)) {
-          return err(lastError)
-        }
-        redirectUrl = undefined
-        // Advance to the next peer (wrapping around), then increment attempt count.
-        peerIndex = (peerIndex + 1) % peers.length
-        attemptCount++
-      } finally {
-        clearTimeout(timeoutId)
-        cleanup()
+        return step.result
       }
-    }
 
-    if (redirects > this.maxRedirects && redirectUrl !== undefined) {
-      return err(
-        new ConnectionError(`too many redirects: ${String(redirects)}, last to ${redirectUrl}`, {
-          url: redirectUrl
-        })
-      )
+      const delay = plan.next(step.retry)
+      if (delay === undefined) {
+        return err(step.error)
+      }
+      if (!(await sleep(delay, this.clientController.signal, call.signal))) {
+        return err(this.stopped(url, call.signal) ?? step.error)
+      }
+      redirectUrl = undefined
+      peerIndex = (peerIndex + 1) % peers.length
     }
-    return err(lastError ?? new ConnectionError("max retries exceeded"))
+  }
+
+  /**
+   * Send a call once, to one URL, and say what to do next.
+   * @param call the call
+   * @param interpret turns a final response into the call's result
+   * @param target where and how this attempt goes
+   * @returns the call's result, a redirect or fresh credential to try again with, or a failure and
+   *   whether it may be retried
+   */
+  private async attempt<T>(
+    call: HttpCall,
+    interpret: Interpret<T>,
+    target: AttemptTarget
+  ): Promise<AttemptStep<T>> {
+    const { url } = target
+    const controller = new AbortController()
+    const timeoutId = setTimeout(() => {
+      controller.abort()
+    }, target.timeoutMs)
+    const cleanup = linkSignals(controller, this.clientController.signal, call.signal)
+
+    try {
+      const response = await this.fetchFn(url, {
+        method: call.method,
+        headers: this.requestHeaders(target.auth, call.body !== undefined),
+        body: target.body,
+        signal: controller.signal,
+        redirect: "manual"
+      })
+
+      // Handle leader redirects (301/307)
+      const redirect = target.followRedirects
+        ? await this.maybeRedirect(response, target.peer)
+        : undefined
+      if (redirect !== undefined) {
+        return redirect.ok
+          ? { kind: "redirect", url: redirect.value }
+          : { kind: "done", result: redirect }
+      }
+
+      // A rotated credential is adopted here: re-resolve once and replay the request.
+      const refreshed = await this.maybeReauth(response.status, target.reauthed, target.auth)
+      if (refreshed !== undefined) {
+        await discard(response)
+        return refreshed.ok
+          ? { kind: "reauthenticated", header: refreshed.value }
+          : { kind: "done", result: refreshed }
+      }
+
+      const result = await interpret(response, url)
+      const retry = result.ok ? "never" : retryAfterStatus(call, result.error)
+      return result.ok || retry === "never"
+        ? { kind: "done", result }
+        : { kind: "failed", error: result.error, retry }
+    } catch (error) {
+      const stopped = this.stopped(url, call.signal)
+      if (stopped !== undefined) {
+        return { kind: "failed", error: stopped, retry: "never" }
+      }
+      return {
+        kind: "failed",
+        // Only the attempt's own timer is left to have aborted it.
+        error: mapFetchError(error, url, controller.signal.aborted),
+        // A write that may have reached the server is never sent again: a timed-out write can
+        // already be applied, and a second send applies it twice.
+        retry: isIdempotent(call) || neverSent(error) ? "transient" : "never"
+      }
+    } finally {
+      clearTimeout(timeoutId)
+      cleanup()
+    }
   }
 }
 
@@ -1308,7 +1362,8 @@ function validateConfig(config: RqliteConfig): void {
   const counts = {
     maxRetries: config.maxRetries,
     maxRedirects: config.maxRedirects,
-    retryBaseDelayMs: config.retryBaseDelayMs
+    retryBaseDelayMs: config.retryBaseDelayMs,
+    retryBudgetMs: config.retryBudgetMs
   }
   for (const [field, value] of Object.entries(counts)) {
     if (value !== undefined && !(Number.isInteger(value) && value >= 0)) {
@@ -1526,9 +1581,62 @@ async function sleep(ms: number, ...signals: (AbortSignal | undefined)[]): Promi
   })
 }
 
-/** Calculate a jittered delay for exponential backoff. */
+/** Decides whether and when one call retries, within a retry count and a time budget. */
+class RetryPlan {
+  private readonly maxRetries: number
+  private readonly baseDelayMs: number
+  private readonly timeoutMs: number
+  private readonly budgetMs: number
+  private failures = 0
+  private retries = 0
+  /** When the budget runs out, in epoch milliseconds; the first failure starts it. */
+  private endsAt = Number.POSITIVE_INFINITY
+
+  constructor(
+    maxRetries: number,
+    baseDelayMs: number,
+    timeoutMs: number,
+    budgetMs = Math.max(DEFAULT_RETRY_BUDGET_MS, timeoutMs)
+  ) {
+    this.maxRetries = maxRetries
+    this.baseDelayMs = baseDelayMs
+    this.timeoutMs = timeoutMs
+    this.budgetMs = budgetMs
+  }
+
+  /**
+   * Count a failed attempt.
+   * @param retry whether it may be sent again
+   * @returns how long to wait before the next attempt, or undefined to give up
+   */
+  next(retry: Retry): number | undefined {
+    // An election outlasts a few quick retries, so only the budget bounds waiting for a leader.
+    if (retry === "transient") {
+      this.retries++
+    }
+    if (retry === "never" || this.maxRetries === 0 || this.retries > this.maxRetries) {
+      return undefined
+    }
+    if (this.failures === 0) {
+      this.endsAt = Date.now() + this.budgetMs
+    }
+    const delay = jitteredDelay(this.baseDelayMs, this.failures)
+    this.failures++
+    return Date.now() + delay < this.endsAt ? delay : undefined
+  }
+
+  /**
+   * The next attempt's timeout: the call's, cut to what is left of the budget.
+   * @returns the timeout: at least 1 ms, since a redirect can land on the budget's edge
+   */
+  attemptTimeoutMs(): number {
+    return Math.max(1, Math.min(this.timeoutMs, this.endsAt - Date.now()))
+  }
+}
+
+/** Calculate a jittered delay for capped exponential backoff. */
 function jitteredDelay(baseDelay: number, attempt: number): number {
-  const delay = baseDelay * 2 ** attempt
+  const delay = Math.min(baseDelay * 2 ** attempt, Math.max(baseDelay, MAX_RETRY_DELAY_MS))
   return Math.round(delay * (0.5 + Math.random() * 0.5))
 }
 
@@ -1744,9 +1852,32 @@ function neverSent(error: unknown): boolean {
   return false
 }
 
-/** Whether a failed request may be sent again: always for a read, for a write only if it never left. */
-function retryable(options: HttpCall, error: unknown): boolean {
-  return options.idempotent !== false || neverSent(error)
+/** Whether a call may be sent again after it may have reached a server: any call but a write. */
+function isIdempotent(call: HttpCall): boolean {
+  return call.idempotent !== false
+}
+
+/** The statuses a node or a proxy before it answers while it is briefly unavailable. */
+const UNAVAILABLE_STATUSES = new Set([502, 503, 504])
+
+/** rqlite's whole 503 body while the cluster has no leader: it applied nothing. */
+const NO_LEADER = /^leader not found\s*$/
+
+/**
+ * Whether an HTTP error may be retried: no leader always, since nothing was applied, and any other
+ * unavailable status only on a read.
+ * @param call the call
+ * @param error the error its response mapped to
+ * @returns the kind of retry
+ */
+function retryAfterStatus(call: HttpCall, error: ClientError): Retry {
+  if (!ConnectionError.isError(error) || error.status === undefined) {
+    return "never"
+  }
+  if (error.status === 503 && NO_LEADER.test(error.body ?? "")) {
+    return "leader"
+  }
+  return UNAVAILABLE_STATUSES.has(error.status) && isIdempotent(call) ? "transient" : "never"
 }
 
 /**

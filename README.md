@@ -97,9 +97,10 @@ const client = createRqliteClient({
   maxResponseBytes: 64 * 1024 * 1024, // largest response body read
   consistencyLevel: "weak", // default for queries
   followRedirects: true, // follow leader redirects
-  maxRetries: 3, // retry attempts for transient failures
+  maxRetries: 3, // retries after a transient failure (see Retries and Idempotency)
   maxRedirects: 5, // redirect attempts during leader election
   retryBaseDelayMs: 100, // backoff base delay
+  retryBudgetMs: 10_000, // time a call may spend on retries
   hosts: ["localhost:4003", "localhost:4005"], // additional seed nodes
   clusterDiscovery: true, // discover peers via /nodes after first success
   discoveryRefreshMs: 60_000, // re-read /nodes this often
@@ -117,9 +118,9 @@ const client = createRqliteClient({
 the port is required. `host` may carry a scheme only if it matches `tls` (`https://…` with
 `tls: true`, `http://…` without), and the client strips it. The constructor checks the config and
 throws a `ConfigError` naming the field for a malformed host, a `timeoutMs`, `maxResponseBytes` or
-`discoveryRefreshMs` that isn't a positive number, a `maxRetries`, `maxRedirects` or
-`retryBaseDelayMs` that isn't a whole number of 0 or more, or a `redirectHosts` or `peerHosts` entry
-that isn't a `host`, `host:port` or `.domain`.
+`discoveryRefreshMs` that isn't a positive number, a `maxRetries`, `maxRedirects`, `retryBudgetMs`
+or `retryBaseDelayMs` that isn't a whole number of 0 or more, or a `redirectHosts` or `peerHosts`
+entry that isn't a `host`, `host:port` or `.domain`.
 
 A leader redirect carries the request's credentials and SQL, so the client follows one only to a
 known node (same scheme, host and port): `host`, a `hosts` seed, any node a seed's `/nodes` reports
@@ -467,13 +468,22 @@ const status = await client.status()
 
 ### Retries and Idempotency
 
-On a transient failure (a refused or reset connection, a timeout, a response cut off part way) the
-client retries with jittered exponential backoff, up to `maxRetries`, moving to the next known peer
-each time:
+After a transient failure the client retries with jittered exponential backoff, moving to the next
+known peer each time:
 
-- **Reads** (`query`, `queryBatch`, `status` and the like) are resent on any transient failure.
-- **Writes** (`execute`, `executeBatch`, `requestBatch`) are resent only when the request provably
-  never reached a server, such as a refused connection or an unresolvable host.
+| Failure                                                      | Reads (`query`, `nodes`, …) | Writes (`execute`, `requestBatch`, …) |
+| ------------------------------------------------------------ | --------------------------- | ------------------------------------- |
+| The connection was never made (refused, unresolvable host)   | retried                     | retried                               |
+| HTTP 503 `leader not found`, as during an election           | retried                     | retried                               |
+| A timeout, a dropped connection, a response cut off part way | retried                     | not retried                           |
+| Any other HTTP 502, 503 or 504                               | retried                     | not retried                           |
+| Any other HTTP error, or an error from rqlite or SQLite      | not retried                 | not retried                           |
+
+A write is resent only when it provably wasn't applied: it never reached a server, or rqlite had no
+leader to apply it. `maxRetries` (default 3) bounds the retries. Waiting for a leader doesn't count
+against it, because an election outlasts a few quick retries. `retryBudgetMs` bounds both: it is the
+time a call may spend on retries after its first failure, by default the call's `timeoutMs` and at
+least 5 seconds. `maxRetries: 0` turns all retries off.
 
 A write that fails with a `ConnectionError` after it may have reached the server (a timeout, a
 dropped connection) has an unknown outcome: it may have been applied. So is a `QueryError` with
@@ -483,9 +493,9 @@ upsert keyed on a unique value), or read back to check before resending.
 #### Timeouts, Cancellation and `destroy()`
 
 `timeoutMs` bounds each attempt, not the whole call: a read that times out moves to the next peer,
-so the worst case is `maxRetries + 1` timeouts plus backoff. A caller's `signal` and `destroy()`
-stop the call at once, with no retry and no further backoff. Each returns a `ConnectionError` whose
-`reason` says which:
+so the worst case is about `timeoutMs + retryBudgetMs`. A caller's `signal` and `destroy()` stop the
+call at once, with no retry and no further backoff. Each returns a `ConnectionError` whose `reason`
+says which:
 
 | `reason`      | `message`             | When                                                      |
 | ------------- | --------------------- | --------------------------------------------------------- |
