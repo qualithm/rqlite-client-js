@@ -862,13 +862,20 @@ export class RqliteClient implements RqliteClientLike {
   }
 
   /**
-   * Discard the cached credential and resolve a fresh one.
+   * Discard the cached credential and resolve a fresh one, unless a sibling already has: a 401 for
+   * a header that is no longer the cached one returns the cached one and leaves it in place.
    * Concurrent callers share a single provider invocation. A provider that fails is reported as an
    * `AuthenticationError`, never as a transport failure to retry.
+   * @param provider the credential provider
+   * @param rejected the header the server refused, if any
    */
   private async refreshAuthorization(
-    provider: RqliteAuthProvider
+    provider: RqliteAuthProvider,
+    rejected?: string
   ): Promise<Result<string, AuthenticationError>> {
+    if (this.cachedAuthHeader !== undefined && this.cachedAuthHeader !== rejected) {
+      return ok(this.cachedAuthHeader)
+    }
     this.cachedAuthHeader = undefined
     this.refreshInFlight ??= this.resolveFromProvider(provider).finally(() => {
       this.refreshInFlight = undefined
@@ -891,16 +898,20 @@ export class RqliteClient implements RqliteClientLike {
   /**
    * Re-resolve credentials after a rejected response.
    * Returns `undefined` when the response does not warrant a retry.
+   * @param status the response's HTTP status
+   * @param reauthed whether the call already re-authenticated once
+   * @param rejected the header the rejected request sent
    */
   private async maybeReauth(
     status: number,
-    reauthed: boolean
+    reauthed: boolean,
+    rejected: string | undefined
   ): Promise<Result<string, AuthenticationError> | undefined> {
     const provider = this.authProvider
     if (status !== 401 || reauthed || provider === undefined) {
       return undefined
     }
-    return this.refreshAuthorization(provider)
+    return this.refreshAuthorization(provider, rejected)
   }
 
   private requestHeaders(auth: string | undefined, json: boolean): Record<string, string> {
@@ -1022,15 +1033,18 @@ export class RqliteClient implements RqliteClientLike {
       const peer = peers[peerIndex % peers.length]
       const url = buildUrl(redirectUrl ?? peer, call.path, call.params)
 
-      // Rebuilt per attempt so a refreshed credential never rewrites an earlier request.
-      const headers = this.requestHeaders(auth, call.body !== undefined)
-
       if (attemptCount > 0 && redirectUrl === undefined && lastError !== undefined) {
         const delay = jitteredDelay(this.retryBaseDelayMs, attemptCount - 1)
         if (!(await sleep(delay, this.clientController.signal, call.signal))) {
           return err(this.stopped(url, call.signal) ?? lastError)
         }
       }
+
+      // Read per attempt, so a retry sends the credential a sibling request refreshed meanwhile.
+      if (provider !== undefined) {
+        auth = this.cachedAuthHeader ?? auth
+      }
+      const headers = this.requestHeaders(auth, call.body !== undefined)
 
       const controller = new AbortController()
       const timeoutId = setTimeout(() => {
@@ -1061,7 +1075,7 @@ export class RqliteClient implements RqliteClientLike {
         }
 
         // A rotated credential is adopted here: re-resolve once and replay the request.
-        const refreshed = await this.maybeReauth(response.status, reauthed)
+        const refreshed = await this.maybeReauth(response.status, reauthed, auth)
         if (refreshed !== undefined) {
           await discard(response)
           if (!refreshed.ok) {
