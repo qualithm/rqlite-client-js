@@ -361,11 +361,7 @@ export type ExecuteOptions = CallOptions & {
 // =============================================================================
 
 /** Options for query (read) operations. */
-export type QueryOptions = CallOptions &
-  ReadOptions & {
-    /** Return results as associative objects (column name → value) instead of arrays. */
-    associative?: boolean
-  }
+export type QueryOptions = CallOptions & ReadOptions
 
 // =============================================================================
 // Request Options
