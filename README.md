@@ -442,6 +442,9 @@ if (ready.ok && ready.value.ready) {
 // Check readiness without requiring a leader (useful during elections)
 await client.ready({ noleader: true })
 
+// Bound the check; it takes timeoutMs and signal like any other call
+await client.ready({ timeoutMs: 1_000 })
+
 // List cluster nodes
 // Voters only; pass { nonvoters: true } for read-only nodes too
 const nodes = await client.nodes()
