@@ -36,10 +36,12 @@ On PRs targeting `main`, CI additionally runs and blocks on:
 ```bash
 bun run build && bun run validate:runtime      # cross-runtime export shape
 npx vitest run src/__tests__/unit              # Node.js
+bun --bun run test:unit                        # Bun; without --bun, vitest runs on Node.js
 deno run -A npm:vitest run src/__tests__/unit  # Deno
 ```
 
-and adds Bun 1.3 and Node.js 20 legs to its Bun and Node.js test matrices.
+and repeats the unit tests on the oldest supported Bun (1.3.14) and, while `engines.node` admits it,
+on Node.js 20. Every PR runs them on the current Bun and Node.js 22.
 
 Re-run these before a `main`-bound change, especially after touching runtime-conditional code or
 adding untested branches.
