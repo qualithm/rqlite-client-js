@@ -658,6 +658,10 @@ export class RqliteClient implements RqliteClientLike {
    * Calls the `/nodes` endpoint and returns each node's leader status, reachability and, for a
    * node that can't be reached, the error. Such a node may have no `apiAddr`.
    *
+   * The answering node probes every other node first, each for at most `probeTimeoutMs` (by default
+   * four fifths of the call's timeout), so a node that hangs is reported as unreachable before the
+   * call itself times out.
+   *
    * @example
    * ```ts
    * const result = await client.nodes()
@@ -669,11 +673,18 @@ export class RqliteClient implements RqliteClientLike {
    * ```
    */
   async nodes(options?: NodesOptions): Promise<Result<ClusterNode[], RqliteClientError>> {
-    const params: Record<string, string> = {}
+    const timeoutMs = options?.timeoutMs ?? this.defaultTimeout
+    const params = nodesParams(options?.probeTimeoutMs ?? serverTimeoutMs(timeoutMs))
     if (options?.nonvoters === true) {
       params.nonvoters = ""
     }
-    const result = await this.get<RqliteNodesResponse>("/nodes", params, options?.signal)
+    const result = await this.request<RqliteNodesResponse>({
+      method: "GET",
+      path: "/nodes",
+      params,
+      timeoutMs,
+      signal: options?.signal
+    })
     if (!result.ok) {
       return result
     }
@@ -796,7 +807,14 @@ export class RqliteClient implements RqliteClientLike {
    */
   private async discoverPeers(peer: string, trusted: boolean): Promise<boolean> {
     const nodes = await this.send<unknown>(
-      { method: "GET", path: "/nodes", peers: [peer], maxRetries: 0, followRedirects: false },
+      {
+        method: "GET",
+        path: "/nodes",
+        params: nodesParams(serverTimeoutMs(this.defaultTimeout)),
+        peers: [peer],
+        maxRetries: 0,
+        followRedirects: false
+      },
       async (response, url) => {
         if (response.ok) {
           return this.readJsonBody(response, url, false)
@@ -2121,18 +2139,18 @@ function buildExecuteParams(
   if (options.wait === true) {
     params.wait = ""
     // The server answers 408 before the client gives up, so a slow flush reads as one.
-    params.timeout = `${String(waitTimeoutMs(requestTimeoutMs))}ms`
+    params.timeout = `${String(serverTimeoutMs(requestTimeoutMs))}ms`
   }
   return Object.keys(params).length > 0 ? params : undefined
 }
 
 /**
- * The server-side wait for a queue flush: four fifths of the request timeout, so the server's 408
- * arrives before the client aborts.
+ * How long the server may take over a request (a queue flush, probing the cluster's nodes): four
+ * fifths of the request timeout, so its answer arrives before the client aborts.
  * @param requestTimeoutMs the request timeout
- * @returns the wait, in whole milliseconds, at least 1
+ * @returns the server's limit, in whole milliseconds, at least 1
  */
-function waitTimeoutMs(requestTimeoutMs: number): number {
+function serverTimeoutMs(requestTimeoutMs: number): number {
   return Math.max(1, Math.floor((requestTimeoutMs * 4) / 5))
 }
 
@@ -2475,6 +2493,16 @@ function resultItems<Item>(
 // =============================================================================
 // Nodes Response Parsing
 // =============================================================================
+
+/**
+ * The query parameters of a `/nodes` call. Without `timeout`, rqlite waits 30 seconds for a node
+ * that hangs.
+ * @param probeTimeoutMs how long the server waits for each node
+ * @returns the parameters
+ */
+function nodesParams(probeTimeoutMs: number): Record<string, string> {
+  return { timeout: `${String(probeTimeoutMs)}ms`, retries: "0" }
+}
 
 /** Raw node object from rqlite's `/nodes` endpoint. */
 type RqliteNodeItem = {

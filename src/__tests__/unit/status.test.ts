@@ -508,7 +508,7 @@ describe("Cluster Status", () => {
       await client.nodes()
 
       expect(fetchMock).toHaveBeenCalledWith(
-        "http://localhost:4001/nodes",
+        "http://localhost:4001/nodes?timeout=8000ms&retries=0",
         expect.objectContaining({ method: "GET" })
       )
     })
@@ -520,7 +520,7 @@ describe("Cluster Status", () => {
       await client.nodes({ nonvoters: true })
 
       expect(fetchMock).toHaveBeenCalledWith(
-        "http://localhost:4001/nodes?nonvoters=",
+        "http://localhost:4001/nodes?timeout=8000ms&retries=0&nonvoters=",
         expect.objectContaining({ method: "GET" })
       )
     })
