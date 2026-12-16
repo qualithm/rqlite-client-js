@@ -426,14 +426,18 @@ names, so an unaliased `SELECT *` over a join repeats them, and `toRows()` throw
 
 #### Paginated Queries
 
-Use `queryPaginated()` to iterate over large result sets in bounded-memory pages. It appends
-` LIMIT ? OFFSET ?` to your SQL and yields pages via an async generator, so:
+Use `queryPaginated()` to iterate over large result sets in bounded-memory pages. It runs your SQL
+as a subquery with `LIMIT ? OFFSET ?` and yields pages via an async generator. The SQL may end in
+`;`, hold a `LIMIT` of its own, which the pages stay within, or be a `UNION`.
 
-- order by a unique key: without `ORDER BY`, SQLite guarantees no row order, and rows can be skipped
-  or repeated between pages
-- don't end the SQL with its own `LIMIT` or a `;`
-- for very large tables, prefer keyset pagination (`WHERE id > ? ORDER BY id LIMIT ?`), which
-  doesn't rescan the skipped rows
+- Order by a unique key: without `ORDER BY`, SQLite guarantees no row order, and rows can be skipped
+  or repeated between pages.
+- Each page costs the server a scan of every row before it. For very large tables, prefer keyset
+  pagination (`WHERE id > ? ORDER BY id LIMIT ?`), which doesn't rescan the skipped rows.
+- Alias columns that share a name: SQLite renames the second `id` of a subquery to `id:1`.
+
+A page that fails throws its typed error out of the loop. So does a `pageSize` that isn't a whole
+number of 1 or more, or an `offset` that isn't one of 0 or more, before anything is sent.
 
 ```ts
 import { toRowsPaginated } from "@qualithm/rqlite-client"

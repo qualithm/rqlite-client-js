@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { RqliteClient } from "../../client"
-import { ConnectionError } from "../../errors"
+import { ConnectionError, QueryError } from "../../errors"
 import { toRowsPaginated } from "../../result"
 
 // =============================================================================
@@ -132,10 +132,10 @@ describe("RqliteClient queryPaginated", () => {
 
     // Verify LIMIT/OFFSET params in fetch calls
     const firstBody = JSON.parse(fetchMock.mock.calls[0][1].body as string)
-    expect(firstBody).toEqual([["SELECT * FROM users LIMIT ? OFFSET ?", 4, 0]])
+    expect(firstBody).toEqual([["SELECT * FROM (\nSELECT * FROM users\n) LIMIT ? OFFSET ?", 4, 0]])
 
     const secondBody = JSON.parse(fetchMock.mock.calls[1][1].body as string)
-    expect(secondBody).toEqual([["SELECT * FROM users LIMIT ? OFFSET ?", 4, 3]])
+    expect(secondBody).toEqual([["SELECT * FROM (\nSELECT * FROM users\n) LIMIT ? OFFSET ?", 4, 3]])
   })
 
   it("returns a single page when results fit within pageSize", async () => {
@@ -225,7 +225,49 @@ describe("RqliteClient queryPaginated", () => {
     expect(pages[0].offset).toBe(4)
 
     const body = JSON.parse(fetchMock.mock.calls[0][1].body as string)
-    expect(body).toEqual([["SELECT id FROM t LIMIT ? OFFSET ?", 11, 4]])
+    expect(body).toEqual([["SELECT * FROM (\nSELECT id FROM t\n) LIMIT ? OFFSET ?", 11, 4]])
+  })
+
+  it.each([
+    ["SELECT * FROM t ORDER BY id;", "SELECT * FROM t ORDER BY id"],
+    ["SELECT * FROM t ORDER BY id ; \n;\t ", "SELECT * FROM t ORDER BY id"],
+    ["SELECT * FROM t LIMIT 10", "SELECT * FROM t LIMIT 10"],
+    ["SELECT 1 UNION SELECT 2", "SELECT 1 UNION SELECT 2"],
+    ["SELECT * FROM t -- all of it", "SELECT * FROM t -- all of it"]
+  ])("wraps %j so every page is one valid statement", async (sql, inner) => {
+    const page = { columns: ["id"], types: ["integer"], values: [[1], [2]] }
+    const fetchMock = mockFetchSequence([
+      { ok: true, status: 200, data: { results: [page] } },
+      { ok: true, status: 200, data: { results: [{ ...page, values: [[2]] }] } }
+    ])
+
+    const rows: unknown[] = []
+    for await (const { rows: part } of createClient().queryPaginated(sql, ["p"], { pageSize: 1 })) {
+      rows.push(...part.values)
+    }
+
+    expect(rows).toEqual([[1], [2]])
+    const bodies = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init.body)) as unknown)
+    expect(bodies).toEqual([
+      [[`SELECT * FROM (\n${inner}\n) LIMIT ? OFFSET ?`, "p", 2, 0]],
+      [[`SELECT * FROM (\n${inner}\n) LIMIT ? OFFSET ?`, "p", 2, 1]]
+    ])
+  })
+
+  it.each([
+    { pageSize: 0 },
+    { pageSize: -1 },
+    { pageSize: 1.5 },
+    { pageSize: NaN },
+    { pageSize: 10, offset: -1 },
+    { pageSize: 10, offset: 0.5 }
+  ])("throws a QueryError and sends nothing for %o", async (options) => {
+    const fetchMock = mockFetch({ ok: true, status: 200, data: { results: [] } })
+
+    await expect(
+      createClient().queryPaginated("SELECT 1", [], options).next()
+    ).rejects.toBeInstanceOf(QueryError)
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it("throws on query error", async () => {
