@@ -13,7 +13,7 @@ import {
 import { IllFormedStringError, parseLosslessJson, stringifyJson } from "./json.js"
 import { PeerHealth } from "./peer-health.js"
 import { err, ok, type Result } from "./result.js"
-import { encodeStatements, isSqlStatement } from "./statements.js"
+import { encodeStatements } from "./statements.js"
 import type {
   CallOptions,
   ClusterNode,
@@ -525,8 +525,9 @@ export class RqliteClient implements RqliteClientLike {
    * Execute mixed read/write SQL statements in a single HTTP call.
    *
    * Uses the rqlite `/db/request` endpoint which accepts both SELECT and
-   * write statements. Each result is tagged with `type: "query"` or
-   * `type: "execute"` based on the statement.
+   * write statements. Each result is tagged by what rqlite answered: `type: "query"` for a
+   * statement that returned columns, whatever its SQL (a `SELECT`, a CTE, a `PRAGMA`, a write with
+   * `RETURNING`), and `type: "execute"` for one that didn't.
    *
    * @example
    * ```ts
@@ -565,7 +566,7 @@ export class RqliteClient implements RqliteClientLike {
     if (!result.ok) {
       return result
     }
-    return parseRequestResponse(result.value, statements, options?.transaction === true)
+    return parseRequestResponse(result.value, statements.length, options?.transaction === true)
   }
 
   /**
@@ -2379,35 +2380,20 @@ function buildRequestParams(
   return Object.keys(params).length > 0 ? params : undefined
 }
 
-/** Extract the SQL string from a statement, or undefined when it has none. */
-function extractSql(statement: unknown): string | undefined {
-  if (typeof statement === "string") {
-    return statement
-  }
-  if (Array.isArray(statement)) {
-    return typeof statement[0] === "string" ? statement[0] : undefined
-  }
-  return isSqlStatement(statement) ? statement.sql : undefined
-}
-
-/** Check whether a SQL string is a read (SELECT) statement. */
-function isSelectStatement(sql: string): boolean {
-  return sql.trimStart().toUpperCase().startsWith("SELECT")
-}
-
-/** Parse the raw rqlite request response into typed results. */
+/**
+ * Parse the raw rqlite request response into typed results. The reply says which kind each is: only
+ * one with rows has `columns` or `types`.
+ * @param raw the parsed JSON body
+ * @param expected the number of statements sent
+ * @param transaction whether they ran in a transaction
+ * @returns the results, or the error rqlite or the response shape reported
+ */
 function parseRequestResponse(
   raw: unknown,
-  statements: Statement[],
+  expected: number,
   transaction: boolean
 ): Result<RequestResult[], ClientError> {
-  const items = resultItems<RqliteRequestResultItem>(
-    raw,
-    "request",
-    statements.length,
-    true,
-    transaction
-  )
+  const items = resultItems<RqliteRequestResultItem>(raw, "request", expected, true, transaction)
   if (!items.ok) {
     return items
   }
@@ -2418,8 +2404,7 @@ function parseRequestResponse(
       if (failure !== undefined) {
         return err(failure)
       }
-      const sql = extractSql(statements[i])
-      if (sql !== undefined && isSelectStatement(sql)) {
+      if (item.columns !== undefined || item.types !== undefined) {
         return ok({
           type: "query",
           columns: item.columns ?? [],
@@ -2431,7 +2416,7 @@ function parseRequestResponse(
       return ok({ type: "execute", ...executeResult(item) })
     }),
     transaction,
-    statements.length
+    expected
   )
 }
 
