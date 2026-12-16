@@ -429,7 +429,7 @@ export class RqliteClient implements RqliteClientLike {
     if (!encoded.ok) {
       return encoded
     }
-    const queryParams = withFormat(buildQueryParams(options, this.defaults), this.defaults)
+    const queryParams = withFormat(readParams(options, this.defaults), this.defaults)
     const result = await this.request<RqliteQueryResponse>({
       method: "POST",
       path: "/db/query",
@@ -482,9 +482,6 @@ export class RqliteClient implements RqliteClientLike {
       }
       if (options?.freshness !== undefined) {
         queryOptions.freshness = options.freshness
-      }
-      if (options?.associative !== undefined) {
-        queryOptions.associative = options.associative
       }
       if (options?.timeoutMs !== undefined) {
         queryOptions.timeoutMs = options.timeoutMs
@@ -2290,18 +2287,6 @@ type RqliteQueryResultItem = RqliteItemError & {
   types?: string[]
   values?: SqlValue[][]
   time?: number
-}
-
-/** Build query parameters for query requests. */
-function buildQueryParams(
-  options: QueryOptions | undefined,
-  defaults: CallDefaults
-): Record<string, string> | undefined {
-  const params = readParams(options, defaults)
-  if (options?.associative === true) {
-    params.associative = ""
-  }
-  return Object.keys(params).length > 0 ? params : undefined
 }
 
 /**
