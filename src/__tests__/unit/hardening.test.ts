@@ -797,7 +797,9 @@ describe("leader redirect pinning", () => {
     expect(nodesCallsOf(fetchMock)).toEqual([
       "http://localhost:4001/nodes?timeout=8000ms&retries=0"
     ])
-    expect(callsTo(fetchMock, "localhost:4003")).toEqual(["http://localhost:4003/db/query"])
+    expect(callsTo(fetchMock, "localhost:4003")).toEqual([
+      "http://localhost:4003/db/query?blob_array="
+    ])
   })
 
   it("follows a redirect to a discovered node that peerFilter left out of failover", async () => {

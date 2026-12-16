@@ -98,7 +98,7 @@ describe("RqliteClient leader handling", () => {
       expect(isOk(result)).toBe(true)
       expect(fetchMock).toHaveBeenCalledTimes(2)
       const secondUrl = fetchMock.mock.calls[1]?.[0] as string
-      expect(secondUrl).toBe("http://leader:4001/db/execute")
+      expect(secondUrl).toBe("http://leader:4001/db/execute?blob_array=")
     })
 
     it("follows 307 redirect to leader", async () => {
@@ -130,7 +130,7 @@ describe("RqliteClient leader handling", () => {
       expect(isOk(result)).toBe(true)
       expect(fetchMock).toHaveBeenCalledTimes(2)
       const secondUrl = fetchMock.mock.calls[1]?.[0] as string
-      expect(secondUrl).toBe("http://leader:4001/db/query")
+      expect(secondUrl).toBe("http://leader:4001/db/query?blob_array=")
     })
 
     it("follows multiple redirects up to maxRedirects", async () => {
