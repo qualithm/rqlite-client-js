@@ -13,9 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: write
-  pages: write
-  id-token: write
+  contents: read
 
 jobs:
   # Tests and packs the tag without the npm environment or an OIDC token, so
@@ -396,6 +394,11 @@ jobs:
     name: Deploy Docs
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      actions: read # lists the run's artifacts
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -612,20 +615,49 @@ jobs:
       - name: Setup Pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 
+      # Named for the attempt: a rerun uploads again, and deploy-pages refuses
+      # two artifacts of one name.
       - name: Upload artifact
+        id: upload
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
+          name: github-pages-${{ github.run_attempt }}
           path: docs
+
+      # GitHub can list an artifact seconds after its upload ends, and
+      # deploy-pages looks only once. It reads another endpoint than this one,
+      # so give that a moment too.
+      - name: Wait for GitHub to list the artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARTIFACT_NAME: github-pages-${{ github.run_attempt }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact_id }}
+        run: |
+          set -euo pipefail
+          list="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$ARTIFACT_NAME"
+          for _ in {1..24}; do
+            if ids=$(gh api "$list" --jq '.artifacts[].id') && grep -Fxq -- "$ARTIFACT_ID" <<<"$ids"; then
+              sleep 5
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::GitHub did not list $ARTIFACT_NAME within two minutes of its upload. Rerun this job."
+          exit 1
 
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@cd2ce8fcbc39b97be8ca5fce6e763baed58fa128 # v5.0.0
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
 
   github-release:
     name: Create GitHub Release
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    needs: [publish-npm, deploy-docs]
+    # Not deploy-docs: the package is out, so it gets its release even when the
+    # docs fail. That job still fails the run, and a rerun recovers it.
+    needs: [publish-npm]
     permissions:
       contents: write
       pull-requests: read
