@@ -56,9 +56,22 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: "1.4.4"
+      # dx writes the registry's Bun and the sha256 of its bun-linux-x64.zip.
+      - name: Install Bun
+        env:
+          BUN_VERSION: "1.4.4"
+          BUN_SHA256: "bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c"
+        shell: bash
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/bun.zip" \
+            "https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/bun-linux-x64.zip"
+          echo "$BUN_SHA256  $RUNNER_TEMP/bun.zip" | sha256sum -c -
+          unzip -qo "$RUNNER_TEMP/bun.zip" bun-linux-x64/bun -d "$RUNNER_TEMP"
+          mkdir -p "$RUNNER_TEMP/bun-bin"
+          install -m 0755 "$RUNNER_TEMP/bun-linux-x64/bun" "$RUNNER_TEMP/bun-bin/bun"
+          ln -sf bun "$RUNNER_TEMP/bun-bin/bunx"
+          echo "$RUNNER_TEMP/bun-bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bun-bin/bun" --version
       # bun audit reads bun.lock alone, so nothing is installed (qualithm/pm#3019). A push or pull
       # request audits the lock it changes. The scheduled scan audits every core branch's lock,
       # since development and test can deploy builds main's lock never shows (qualithm/pm#5122).
