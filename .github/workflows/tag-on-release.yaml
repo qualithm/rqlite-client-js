@@ -7,10 +7,11 @@ name: Tag on Release
 # is the CONSUMER (triggered by `push: tags`); this workflow is the PRODUCER:
 # it creates the tag on a commit that has landed on main.
 #
-# Trigger is `push: [main]`: the tag is cut once a commit lands on main. Every
-# such commit already passed CI on its PR (CI runs on `pull_request` into
-# main/test), so gating on a main CI run is unnecessary — and impossible, since
-# CI has no `push: [main]` trigger. The version source of truth is the repo's
+# Trigger is `push: [main]`: the tag is cut once a commit lands on main. The
+# gate is the promotion PR's CI: a commit reaches main only through a PR (or
+# merge-queue run) whose required checks passed. CI also runs on
+# `push: [main]`, but that run starts beside this one, so a failing
+# push-to-main run cannot stop the tag. The version source of truth is the repo's
 # manifest (package.json, npm or mip / pyproject.toml / Cargo.toml / project.yml /
 # library.properties / version.txt / VERSION / Directory.Build.props /
 # gradle.properties). A push that changes none of them doesn't start this
@@ -26,7 +27,8 @@ on:
     branches: [main]
     # Only a change to a version source can cut a new tag (qualithm/pm#3018);
     # every other push to main found the tag already there. workflow_dispatch
-    # retries a tag push that failed.
+    # on main retries a tag push that failed; from any other ref the job is
+    # skipped. It never retries a Release, which runs only for a release tag.
     paths:
       - "package.json"
       - "pyproject.toml"
@@ -208,6 +210,74 @@ jobs:
             echo "prefix=$prefix"
           } >> "$GITHUB_OUTPUT"
           echo "::notice::detected ${kind} version ${version} -> tag ${tag}"
+
+      # Generated from dx ci-templates/_release-guard.sh, which every release
+      # template's publishing jobs run too: never tag a commit main hasn't
+      # merged.
+      - name: Refuse a commit that is not on main
+        if: steps.version.outputs.skip != 'true'
+        env:
+          GUARD_MODE: main
+        run: |
+          # release-guard: refuse to release a commit main never merged, or a tag the
+          # version source doesn't name. Every publishing job of every release template
+          # runs it first, and tag-on-release runs it before it cuts a tag, so a tag
+          # pushed by hand or a dispatch from another ref publishes nothing.
+          #
+          # GUARD_MODE=tag   the run is for refs/tags/<INTENDED_TAG>, where INTENDED_TAG
+          #                  is the tag tag-on-release's version step resolves from the
+          #                  version source (empty for the 0.0.0 sentinel).
+          # GUARD_MODE=main  the run is for refs/heads/main.
+          # Either way the checked-out commit (in GUARD_DIR, default .) must be an
+          # ancestor of origin/main.
+          set -euo pipefail
+
+          dir="${GUARD_DIR:-.}"
+          ref="${GITHUB_REF:-}"
+          main="refs/remotes/origin/main"
+
+          case "${GUARD_MODE:-}" in
+            tag)
+              if [[ "$ref" != refs/tags/* ]]; then
+                echo "::error::refusing to release from '${ref}': only a release tag releases, and a run on a branch publishes nothing"
+                exit 1
+              fi
+              tag="${ref#refs/tags/}"
+              if [[ -z "${INTENDED_TAG:-}" ]]; then
+                echo "::error::refusing to release '${tag}': the version source names no version to release"
+                exit 1
+              fi
+              if [[ "$tag" != "$INTENDED_TAG" ]]; then
+                echo "::error::refusing to release '${tag}': the version source names ${INTENDED_TAG}. Only tag-on-release cuts release tags."
+                exit 1
+              fi
+              ;;
+            main)
+              if [[ "$ref" != "refs/heads/main" ]]; then
+                echo "::error::refusing to release from '${ref}': only main releases"
+                exit 1
+              fi
+              ;;
+            *)
+              echo "::error::GUARD_MODE must be tag or main, not '${GUARD_MODE:-}'"
+              exit 1
+              ;;
+          esac
+
+          # Ancestry needs main's whole history: a shallow checkout, or one that never
+          # fetched main, fetches it first.
+          if [[ "$(git -C "$dir" rev-parse --is-shallow-repository)" == "true" ]]; then
+            git -C "$dir" fetch --quiet --no-tags --unshallow origin "+refs/heads/main:${main}"
+          elif ! git -C "$dir" rev-parse -q --verify "${main}^{commit}" >/dev/null; then
+            git -C "$dir" fetch --quiet --no-tags origin "+refs/heads/main:${main}"
+          fi
+
+          head=$(git -C "$dir" rev-parse HEAD)
+          if ! git -C "$dir" merge-base --is-ancestor "$head" "$main"; then
+            echo "::error::refusing to release ${head}: it is not on main. A release ships only a commit main has merged."
+            exit 1
+          fi
+          echo "::notice::${head} is on main"
 
       - name: Create and push tag if missing
         if: steps.version.outputs.skip != 'true'
