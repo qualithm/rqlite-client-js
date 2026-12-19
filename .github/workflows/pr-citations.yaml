@@ -79,8 +79,8 @@ jobs:
       - name: Install Bun
         if: steps.vendored.outputs.present == 'true'
         env:
-          BUN_VERSION: "1.4.4"
-          BUN_SHA256: "bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c"
+          BUN_VERSION: "1.5.0"
+          BUN_SHA256: "a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e"
         shell: bash
         run: |
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/bun.zip" \
