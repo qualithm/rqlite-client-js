@@ -171,11 +171,20 @@ function codeForStatus(status) {
       return "api";
   }
 }
+function isMutation(query) {
+  return /^\s*mutation\b/.test(query);
+}
+function readQuota(headers) {
+  const remaining = Number(headers.get("x-ratelimit-remaining") ?? Number.NaN);
+  const reset = Number(headers.get("x-ratelimit-reset") ?? Number.NaN);
+  return Number.isFinite(remaining) && Number.isFinite(reset) ? { remaining, resetMs: reset * 1000 } : undefined;
+}
 function createGitHubClient(options) {
   const fetchImpl = options.fetch ?? (async (input, init) => fetch(input, init));
   const sleep = options.sleep ?? (async (ms) => Bun.sleep(ms));
   const now = options.now ?? Date.now;
   const baseUrl = options.baseUrl ?? API_URL;
+  let quota;
   const send = async (method, url, body, headers = {}) => {
     const init = {
       method,
@@ -237,13 +246,22 @@ function createGitHubClient(options) {
       return items;
     },
     graphql: async (query, variables = {}) => {
+      const floor = options.graphqlReadFloor ?? 0;
+      if (floor > 0 && !isMutation(query) && quota !== undefined) {
+        if (quota.remaining < floor && now() < quota.resetMs) {
+          const until = new Date(quota.resetMs).toISOString();
+          throw new DxError("rate_limited", `graphql: reads paused until ${until}: ${String(quota.remaining)} points left, under the ${String(floor)} kept for board writes`);
+        }
+      }
       for (let attempt = 1;; attempt += 1) {
         const response = await send("POST", url("graphql"), { query, variables });
+        options.onGraphqlResponse?.(response.headers);
+        quota = readQuota(response.headers) ?? quota;
         const payload = await response.json();
         if (payload.errors === undefined || payload.errors.length === 0) {
           return payload.data;
         }
-        if (payload.errors.some((error) => error.type === "RATE_LIMITED")) {
+        if (payload.errors.some(isGraphqlRateLimit)) {
           const wait = graphqlResetWait(response, now());
           if (attempt < MAX_ATTEMPTS && wait <= MAX_RATE_LIMIT_WAIT_MS) {
             await sleep(wait);
@@ -256,6 +274,9 @@ function createGitHubClient(options) {
       }
     }
   };
+}
+function isGraphqlRateLimit(error) {
+  return error.type === "RATE_LIMITED" || error.type === "RATE_LIMIT" || error.code === "graphql_rate_limit";
 }
 function rateLimitWait(response, nowMs) {
   if (response.status !== 403 && response.status !== 429) {
