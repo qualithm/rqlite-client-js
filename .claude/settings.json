@@ -158,6 +158,8 @@
       "Bash(dx project board *)",
       "Bash(dx project stats)",
       "Bash(dx project stats *)",
+      "Bash(dx project spend)",
+      "Bash(dx project spend *)",
       "Bash(dx project audit)",
       "Bash(dx project audit *)",
       "Bash(dx project lint)",
