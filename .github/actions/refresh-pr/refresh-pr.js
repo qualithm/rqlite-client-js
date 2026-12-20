@@ -331,7 +331,8 @@ query($org:String!, $num:Int!, $owner:String!, $repo:String!, $number:Int!) {
   organization(login:$org) { projectV2(number:$num) { ${FIELDS_FRAGMENT} } }
   repository(owner:$owner, name:$repo) { issueOrPullRequest(number:$number) {
     __typename
-    ... on Issue { id title url assignees(first:10) { nodes { login } }
+    ... on Issue { id title url state createdAt body labels(first:20) { nodes { name } }
+      assignees(first:10) { nodes { login } }
       projectItems(first:20) { nodes { id project { id }
         fieldValueByName(name:"Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } } }
     ... on PullRequest { id title url assignees(first:10) { nodes { login } }
