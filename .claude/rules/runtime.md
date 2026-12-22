@@ -46,8 +46,11 @@ from different repos read and search together. This is how they look here.
 A binary the package ships catches errors once, at its entry point, and follows this contract:
 
 - Exit `0` on success, `1` on a failure or a problem found, `2` on invalid usage. Codes from `3` up
-  are allowed, each mapped one-to-one from an error code in the `--json` envelope.
+  are allowed, each mapped one-to-one from one of the CLI's own error codes. When the envelope
+  passes through a code an API sent, exit with the bucket of the response's HTTP status, so several
+  API codes share one exit code.
 - `--json` prints one envelope line, `{ok, code?, message?, dryRun?, data?}`. Its `code` values are
-  stable, because agents branch on them.
+  stable, because agents branch on them. For an API error response, `code` is the API's own code
+  unchanged; the code derived from the status is the fallback when the CLI doesn't know the API's.
 - Every command that changes something takes `--dry-run`, and a dry run exits `0`.
 - Without `--json`, errors go to stderr as `<binary>: <message>`.
