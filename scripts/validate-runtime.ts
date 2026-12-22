@@ -2,8 +2,9 @@
 /**
  * Cross-runtime validation script.
  *
- * Tests that the library can be imported and used correctly across
- * different JavaScript runtimes (Bun, Node.js, Deno).
+ * Tests that the built library can be imported and used correctly across
+ * different JavaScript runtimes (Bun, Node.js, Deno), and that its requests
+ * behave the same over each one's own fetch.
  *
  * Run with: bun run scripts/validate-runtime.ts
  */
@@ -17,6 +18,8 @@ import { join } from "node:path"
 
 function getTestCode(importPath: string): string {
   return `
+import { createServer } from "node:http";
+
 import {
   RqliteClient,
   createRqliteClient,
@@ -102,6 +105,145 @@ try {
 } catch (error) {
   failed++;
   console.error("FAIL: TLS client construction threw:", error);
+}
+
+// ── Real requests to local servers, with the runtime's own fetch ──
+
+const seen = [];
+let mode = "answer";
+
+/** A node that records each request, then does what \`mode\` says. */
+function node(request, response) {
+  let body = "";
+  request.on("data", (chunk) => { body += chunk; });
+  request.on("end", () => {
+    seen.push({
+      method: request.method,
+      path: new URL(request.url, "http://node").pathname,
+      auth: request.headers.authorization,
+      body,
+    });
+    if (mode === "hang") {
+      return;
+    }
+    if (mode === "drop") {
+      request.socket.destroy();
+      return;
+    }
+    if (mode === "cut") {
+      response.writeHead(200, { "Content-Type": "application/json", "Content-Length": "1000" });
+      response.write('{"results":[');
+      setTimeout(() => request.socket.destroy(), 20);
+      return;
+    }
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.end(
+      request.url.startsWith("/db/execute")
+        ? '{"results":[{"last_insert_id":1,"rows_affected":1}]}'
+        : '{"results":[{"columns":["n"],"types":["integer"],"values":[[1]]}]}'
+    );
+  });
+}
+
+const leader = createServer(node);
+
+let redirectStatus = 301;
+let leaderHost = "";
+
+/** A node that sends every request to the leader. */
+const follower = createServer((request, response) => {
+  request.resume();
+  request.on("end", () => {
+    response.writeHead(redirectStatus, { Location: "http://" + leaderHost + request.url });
+    response.end();
+  });
+});
+
+async function listen(server) {
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return "127.0.0.1:" + server.address().port;
+}
+
+function connect(host, options) {
+  return new RqliteClient({
+    host,
+    hosts: [leaderHost],
+    clusterDiscovery: false,
+    retryBaseDelayMs: 1,
+    timeoutMs: 5000,
+    auth: { username: "u", password: "p" },
+    ...options,
+  });
+}
+
+/** Run one check from a clean slate; anything it throws fails it. */
+async function check(label, run) {
+  seen.length = 0;
+  mode = "answer";
+  try {
+    await run((condition, detail) => assert(condition, label + ": " + detail));
+  } catch (error) {
+    assert(false, label + " threw " + error);
+  }
+}
+
+async function failure(call) {
+  try {
+    await call;
+    return undefined;
+  } catch (error) {
+    return error;
+  }
+}
+
+leaderHost = await listen(leader);
+const followerHost = await listen(follower);
+const closed = createServer();
+const refusedHost = await listen(closed);
+await new Promise((resolve) => closed.close(resolve));
+
+const INSERT = "INSERT INTO t VALUES(1)";
+
+for (const status of [301, 307]) {
+  redirectStatus = status;
+  await check("a " + status + " redirect of a GET", async (expect) => {
+    await connect(followerHost).get("/db/query", { q: "SELECT 1" });
+    expect(seen.length === 1 && seen[0].method === "GET", "the leader gets one GET");
+    expect(seen[0]?.auth?.startsWith("Basic "), "the leader gets the credentials");
+  });
+  await check("a " + status + " redirect of a POST", async (expect) => {
+    const result = await connect(followerHost).execute(INSERT);
+    expect(result.rowsAffected === 1, "the write succeeds");
+    expect(seen.length === 1 && seen[0].method === "POST", "the leader gets one POST");
+    expect(seen[0]?.body.includes(INSERT), "the leader gets the statement");
+    expect(seen[0]?.auth?.startsWith("Basic "), "the leader gets the credentials");
+  });
+}
+
+await check("a timeout", async (expect) => {
+  mode = "hang";
+  const error = await failure(connect(leaderHost, { timeoutMs: 200, hosts: [] }).execute(INSERT));
+  expect(ConnectionError.isError(error) && error.reason === "timeout", "is reported as one");
+  expect(error?.outcomeUnknown === true, "leaves the write's outcome unknown");
+});
+
+for (const [name, host] of [["refused", refusedHost], ["unresolvable", "no-such-host.invalid:4001"]]) {
+  await check("a write to a " + name + " host", async (expect) => {
+    const result = await connect(host).execute(INSERT);
+    expect(result.rowsAffected === 1 && seen.length === 1, "fails over, once");
+  });
+}
+
+for (const [name, broken] of [["before the response", "drop"], ["in the response body", "cut"]]) {
+  await check("a connection lost " + name, async (expect) => {
+    mode = broken;
+    // Its own node, since Deno's fetch itself resends a request over a reused connection.
+    const host = await listen(createServer(node));
+    const error = await failure(connect(host).execute(INSERT));
+    expect(ConnectionError.isError(error) && error.reason === undefined, "is a ConnectionError");
+    expect(error?.outcomeUnknown === true, "leaves the write's outcome unknown");
+    expect(seen.length === 1, "never sends the write again");
+  });
 }
 
 console.log(\`Passed: \${passed}, Failed: \${failed}\`);

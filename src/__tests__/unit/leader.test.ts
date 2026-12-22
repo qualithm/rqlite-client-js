@@ -2,12 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { RqliteClient } from "../../client"
 import { ConnectionError } from "../../errors"
+import { bunRefused } from "../fetch-errors"
 import { isErr, isOk, settle } from "../settle"
-
-/** A refused connection: proves the request never reached a server, so even a write retries. */
-function refused(): TypeError {
-  return Object.assign(new TypeError("fetch failed"), { code: "ConnectionRefused" })
-}
 
 // =============================================================================
 // Helpers
@@ -210,7 +206,7 @@ describe("RqliteClient leader handling", () => {
           })
         )
         // Network failure after redirects — uses retry budget
-        .mockRejectedValueOnce(refused())
+        .mockRejectedValueOnce(bunRefused())
         .mockResolvedValueOnce(
           createMockResponse({
             ok: true,
@@ -273,7 +269,7 @@ describe("RqliteClient leader handling", () => {
     it("retries on network error and succeeds", async () => {
       const fetchMock = vi
         .fn()
-        .mockRejectedValueOnce(refused())
+        .mockRejectedValueOnce(bunRefused())
         .mockResolvedValueOnce(
           createMockResponse({
             ok: true,
@@ -379,7 +375,7 @@ describe("RqliteClient leader handling", () => {
     })
 
     it("rejects with last error after all retries exhausted", async () => {
-      const fetchMock = vi.fn().mockRejectedValue(refused())
+      const fetchMock = vi.fn().mockRejectedValue(bunRefused())
       vi.stubGlobal("fetch", fetchMock)
       const client = createClient({ maxRetries: 2 })
 
@@ -401,8 +397,8 @@ describe("RqliteClient leader handling", () => {
     it("applies jittered exponential backoff between retries", async () => {
       const fetchMock = vi
         .fn()
-        .mockRejectedValueOnce(refused())
-        .mockRejectedValueOnce(refused())
+        .mockRejectedValueOnce(bunRefused())
+        .mockRejectedValueOnce(bunRefused())
         .mockResolvedValueOnce(
           createMockResponse({
             ok: true,
@@ -438,7 +434,7 @@ describe("RqliteClient leader handling", () => {
     it("uses custom retryBaseDelayMs", async () => {
       const fetchMock = vi
         .fn()
-        .mockRejectedValueOnce(refused())
+        .mockRejectedValueOnce(bunRefused())
         .mockResolvedValueOnce(
           createMockResponse({
             ok: true,
@@ -495,7 +491,7 @@ describe("RqliteClient leader handling", () => {
     })
 
     it("defaults maxRetries to 3", async () => {
-      const fetchMock = vi.fn().mockRejectedValue(refused())
+      const fetchMock = vi.fn().mockRejectedValue(bunRefused())
       vi.stubGlobal("fetch", fetchMock)
       const client = createClient() // no maxRetries specified
 
@@ -531,7 +527,7 @@ describe("RqliteClient leader handling", () => {
     })
 
     it("sets maxRetries to 0 to disable retries", async () => {
-      const fetchMock = vi.fn().mockRejectedValue(refused())
+      const fetchMock = vi.fn().mockRejectedValue(bunRefused())
       vi.stubGlobal("fetch", fetchMock)
       const client = createClient({ maxRetries: 0 })
 
