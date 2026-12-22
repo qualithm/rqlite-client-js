@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Vendored by dx/scripts/audit-sync from dx's .github/actions/report-scan-failure/run.sh. Do not edit directly — change the source in dx and re-run audit-sync.
+# Vendored by dx audit sync from dx/.github/actions/report-scan-failure/run.sh. Do not edit; change the source and run dx audit sync.
 # Implementation for the report-scan-failure composite action. See action.yaml for inputs.
 set -euo pipefail
 

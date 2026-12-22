@@ -11,7 +11,10 @@ included. --all, a changed ci.yaml, or no merge base checks every chart. Steps
 with `uses:` and steps named "Install ..." are skipped, so their tools must
 already be installed. A step using a GitHub expression can only run in CI: it
 stops the run, unless --skip-ci-only skips it instead (for jobs whose
-expression steps only report, like a Codecov upload). What a step writes to
+expression steps only report, like a Codecov upload). A job left with nothing
+to run that way fails. A condition holds locally when it only says that code
+changed, that nothing was reused, or that an earlier step succeeded: one that
+ran here, or an "Install ..." step. What a step writes to
 $GITHUB_ENV or $GITHUB_PATH reaches the job's later steps. $GITHUB_OUTPUT and
 $GITHUB_STEP_SUMMARY are scratch files, so a step that records an output or a
 summary runs as in CI, and $GITHUB_WORKSPACE is the checkout. As in Actions, a
@@ -118,23 +121,27 @@ def read_env_file(path):
     return values
 
 
-# A step condition built only from these runs locally, where the code is
+# A step condition built only from these holds locally, where the code is
 # taken as changed and nothing as reused: the checks run in fewer jobs, each
-# step gated on what changed.
+# step gated on what changed. The opposite polarity does not hold.
 CHANGE_GATE_ATOM = re.compile(
     r"!\s*cancelled\(\)"
-    r"|env\.(?:CODE|REUSE)\s*[!=]=\s*'true'"
-    r"|needs\.changes\.outputs\.[\w-]+\s*[!=]=\s*'true'"
+    r"|env\.REUSE\s*!=\s*'true'"
+    r"|needs\.changes\.outputs\.reuse\s*!=\s*'true'"
+    r"|env\.CODE\s*==\s*'true'"
+    r"|needs\.changes\.outputs\.(?!reuse\b)[\w-]+\s*==\s*'true'"
 )
+STEP_GATE_ATOM = re.compile(r"steps\.([\w-]+)\.outcome\s*==\s*'success'")
 
 
-def change_gate(condition: object) -> bool:
-    """Whether a step's `if` only says the step runs when code changed and
-    nothing was reused, so it runs locally."""
+def change_gate(condition: object, succeeded: set[str]) -> bool:
+    """Whether a step's `if` only says the step runs when code changed, nothing
+    was reused and the steps in succeeded passed, so it runs locally."""
     text = str(condition).strip()
     if text.startswith("${{") and text.endswith("}}"):
         text = text[3:-2]
-    rest = CHANGE_GATE_ATOM.sub("", text)
+    rest = STEP_GATE_ATOM.sub(lambda m: "" if m.group(1) in succeeded else m.group(0), text)
+    rest = CHANGE_GATE_ATOM.sub("", rest)
     return re.fullmatch(r"[\s()&|]*", rest) is not None
 
 
@@ -170,10 +177,18 @@ def main():
         github_summary = os.path.join(runner_temp, f"{name}.summary")
         for file in (github_env, github_path, github_output, github_summary):
             open(file, "w", encoding="utf-8").close()
+        succeeded: set[str] = set()
+        # Steps this run took on, counting one with no changed chart to check.
+        ran = skipped = 0
         for step in jobs[name].get("steps") or []:
             run = step.get("run")
             title = str(step.get("name") or "")
-            if run is None or title.startswith("Install "):
+            step_id = str(step.get("id") or "")
+            if run is None:
+                continue
+            if title.startswith("Install "):
+                # Its tools are already installed, so the steps gated on it run.
+                succeeded.add(step_id)
                 continue
             label = f"{name}: {title or run.strip().splitlines()[0]}"
             # Workflow, then job, then step env, as Actions layers them. A
@@ -187,18 +202,21 @@ def main():
             }
             env = {key: str(value) for key, value in (step.get("env") or {}).items()}
             if (
-                ("if" in step and not change_gate(step["if"]))
+                ("if" in step and not change_gate(step["if"], succeeded))
                 or "${{" in run
                 or any("${{" in value for value in env.values())
             ):
                 if args.skip_ci_only:
                     print(f"--- {label}: skipped (runs only in CI)", file=sys.stderr)
+                    skipped += 1
                     continue
                 sys.exit(f"ci-jobs: {label}: uses a GitHub expression, so it runs only in CI")
             optional = step.get("continue-on-error") in (True, "true")
             if optional and args.skip_ci_only:
                 print(f"--- {label}: skipped (CI ignores its failure)", file=sys.stderr)
+                skipped += 1
                 continue
+            ran += 1
             command = scoped(run, charts)
             if command is None:
                 continue
@@ -226,12 +244,16 @@ def main():
                     "GITHUB_STEP_SUMMARY": github_summary,
                 },
             )
-            if result.returncode != 0 and optional:
+            if result.returncode == 0:
+                succeeded.add(step_id)
+            elif optional:
                 print(f"--- {label}: failed, which CI ignores", file=sys.stderr)
-            elif result.returncode != 0:
+            else:
                 failed.append(label)
                 print(f"--- {name}: skipping its remaining steps", file=sys.stderr)
                 break
+        if skipped > 0 and ran == 0:
+            failed.append(f"{name}: every step was skipped, so nothing was checked")
 
     if failed:
         print("ci-jobs: failed:\n  " + "\n  ".join(failed), file=sys.stderr)
