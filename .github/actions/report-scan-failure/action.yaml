@@ -1,4 +1,4 @@
-# Vendored by dx/scripts/audit-sync from dx's .github/actions/report-scan-failure/action.yaml. Do not edit directly — change the source in dx and re-run audit-sync.
+# Vendored by dx audit sync from dx/.github/actions/report-scan-failure/action.yaml. Do not edit; change the source and run dx audit sync.
 
 name: "Report or resolve scan failure"
 description: >
