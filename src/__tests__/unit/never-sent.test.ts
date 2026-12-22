@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net"
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest"
 
 import { RqliteClient } from "../../client"
+import { ConnectionError } from "../../errors"
 import { settle } from "../settle"
 
 // qualithm/pm#4888: a write fails over only when the runtime's real fetch error proves it was never
@@ -14,6 +15,9 @@ let seed: Server
 let seedHost: string
 let closedHost: string
 let writes = 0
+let dropping: Server
+let droppingHost: string
+let dropped = 0
 
 /** Listen on a free local port. */
 async function listen(server: Server): Promise<string> {
@@ -33,6 +37,16 @@ beforeAll(async () => {
   })
   seedHost = await listen(seed)
 
+  // Reads the whole request, then closes the connection without an answer.
+  dropping = createServer((request) => {
+    request.resume()
+    request.on("end", () => {
+      dropped++
+      request.socket.destroy()
+    })
+  })
+  droppingHost = await listen(dropping)
+
   // A port that was just free and is now closed refuses connections.
   const closed = createServer()
   closedHost = await listen(closed)
@@ -44,11 +58,13 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
-  await new Promise<void>((resolve) =>
-    seed.close(() => {
-      resolve()
-    })
-  )
+  for (const server of [seed, dropping]) {
+    await new Promise<void>((resolve) =>
+      server.close(() => {
+        resolve()
+      })
+    )
+  }
 })
 
 function client(host: string): RqliteClient {
@@ -80,6 +96,21 @@ describe("a write whose first host is down", () => {
 
     expect(result.ok).toBe(true)
     expect(writes).toBe(before + 1)
+  })
+})
+
+describe("a write whose first host drops the connection after reading it", () => {
+  it("isn't sent again, and reports its outcome as unknown", async () => {
+    const before = writes
+
+    const result = await settle(client(droppingHost).execute("INSERT INTO t VALUES(1)"))
+
+    expect(result.ok).toBe(false)
+    expect(!result.ok && ConnectionError.isError(result.error) && result.error.outcomeUnknown).toBe(
+      true
+    )
+    expect(dropped).toBe(1)
+    expect(writes).toBe(before)
   })
 })
 

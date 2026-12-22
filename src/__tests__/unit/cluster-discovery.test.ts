@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { RqliteClient } from "../../client"
 import { ConfigError, ConnectionError } from "../../errors"
+import { nodeRefused } from "../fetch-errors"
 import { isErr, isOk, settle } from "../settle"
 
 // =============================================================================
@@ -40,8 +41,7 @@ const successResponse = (data?: unknown): MockResponseInit => ({
 })
 
 // A peer that is down refuses the connection, which proves a write never reached it.
-const networkError = async (): Promise<never> =>
-  Promise.reject(Object.assign(new TypeError("fetch failed"), { code: "ConnectionRefused" }))
+const networkError = async (): Promise<never> => Promise.reject(nodeRefused())
 
 // =============================================================================
 // Tests
