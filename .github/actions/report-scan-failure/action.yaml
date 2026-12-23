@@ -3,12 +3,13 @@
 name: "Report or resolve scan failure"
 description: >
   Files (or bumps) a labelled issue when an automated check reports a problem, or closes it once the
-  check is healthy again on the default branch, nobody holds it (no assignee, and no board Status
-  of In progress, In review or Blocked) and no cloud branch still pins an image digest it flagged. Dedupes on the issue title, so re-runs never pile up
-  duplicate issues, and a re-filed issue keeps the due date of one closed before it fell due. When `body` is supplied it is kept in sync on every report, so a check
-  that reports findings in the body rather than pass/fail never shows stale data. The default
-  `security-audit` label (and the `off-board` label) keep these off the Engineering board — promote
-  one manually with `dx project add` if it turns into real, multi-session work.
+  check is healthy again on the default branch, nobody holds it (no assignee, and no board Status of
+  In progress, In review or Blocked) and no cloud branch still pins an image digest it flagged.
+  Dedupes on the issue title, so re-runs never pile up duplicate issues, and a re-filed issue keeps
+  the due date of one closed before it fell due. When `body` is supplied it is kept in sync on every
+  report, so a check that reports findings in the body rather than pass/fail never shows stale data.
+  The default `security-audit` label (and the `off-board` label) keep these off the Engineering
+  board — promote one manually with `dx project add` if it turns into real, multi-session work.
 inputs:
   mode:
     description: "report (check just failed) or resolve (check just passed)"
@@ -38,21 +39,23 @@ inputs:
     description: >
       critical, high, medium or low (default: high). mode=report files the issue with a
       `severity:<level>` label and a first body line giving the severity and the due date the
-      remediation deadlines in the README set. A refreshed body keeps the date it was filed with.
+      remediation deadlines in the README set. A refresh keeps the date it was filed with, unless
+      the severity has risen: then it relabels the issue and sets the due date from the new
+      deadline.
     required: false
     default: "high"
   digests:
     description: >
       mode=report with a body: the image digests (sha256:…, space- or comma-separated) the finding
-      was flagged in. They are listed under "Flagged digests" at the end of the body, merged with the
-      ones already there, newest first, so mode=resolve can check them.
+      was flagged in. They are listed under "Flagged digests" at the end of the body, merged with
+      the ones already there, newest first, so mode=resolve can check them.
     required: false
     default: ""
   cloud-token:
     description: >
-      mode=resolve: a token that reads qualithm/cloud. When the issue lists flagged digests, it stays
-      open while cloud's development, test or main branch still pins one under helm/, and without
-      this token it stays open regardless.
+      mode=resolve: a token that reads qualithm/cloud. When the issue lists flagged digests, it
+      stays open while cloud's development, test or main branch still pins one under helm/, and
+      without this token it stays open regardless.
     required: false
     default: ""
   run-url:
