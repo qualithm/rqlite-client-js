@@ -19,7 +19,11 @@ on:
   workflow_dispatch: {}
 
 concurrency:
-  group: sync-${{ github.ref_name }}
+  # A merged PR's ref_name is its base branch, so without its own group an edit to one would
+  # cancel the push run syncing that branch, and a bulk edit would cancel every run but the last.
+  group: >-
+    sync-${{ github.event_name == 'pull_request' && format('pr-{0}',
+    github.event.pull_request.number) || github.ref_name }}
   # A scheduled run queues behind an in-flight push run instead of cancelling it.
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
