@@ -74,6 +74,9 @@ jobs:
       # bun audit reads bun.lock alone, so nothing is installed (qualithm/pm#3019). A push or pull
       # request audits the lock it changes. The scheduled scan audits every core branch's lock,
       # since development and test can deploy builds main's lock never shows (qualithm/pm#5122).
+      # A failed audit reruns with --json, and the issue takes the highest advisory's severity
+      # (moderate is medium); an unknown level, or an audit that couldn't run, is high
+      # (qualithm/pm#3962).
       - name: Audit dependencies
         id: scan
         continue-on-error: true
@@ -82,9 +85,29 @@ jobs:
           RUN_URL:
             ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
+          reports=()
+          # Writes the highest severity among the --json reports as the step's severity output. Each
+          # report is read on its own, and one it can't read counts as high.
+          write_severity() {
+            local report rank highest=0
+            for report in "${reports[@]}"; do
+              rank="$(jq -r '
+                def rank: {critical: 4, high: 3, moderate: 2, medium: 2, low: 1, info: 1}[ascii_downcase] // 3;
+                [.[][] | (.severity // "" | tostring | rank)] | max // 3' "$report" 2>/dev/null)" ||
+                rank=3
+              [[ "$rank" =~ ^[1-4]$ ]] || rank=3
+              ((rank > highest)) && highest=$rank
+            done
+            ((highest > 0)) || highest=3
+            local levels=(high low medium high critical)
+            echo "severity=${levels[$highest]}" >> "$GITHUB_OUTPUT"
+          }
           if [ "$EVENT_NAME" != "schedule" ] && [ "$EVENT_NAME" != "workflow_dispatch" ]; then
-            bun audit
-            exit $?
+            bun audit && exit 0
+            bun audit --json > "${RUNNER_TEMP}/audit.json" || true
+            reports+=("${RUNNER_TEMP}/audit.json")
+            write_severity
+            exit 1
           fi
           failed=()
           for branch in development test main; do
@@ -96,10 +119,13 @@ jobs:
             echo "::group::bun audit on ${branch}"
             if ! (cd "$dir" && bun audit); then
               failed+=("$branch")
+              (cd "$dir" && bun audit --json > audit.json) || true
+              reports+=("${dir}/audit.json")
             fi
             echo "::endgroup::"
           done
           [ "${#failed[@]}" -eq 0 ] && exit 0
+          write_severity
           {
             echo "body<<AUDIT_BODY_EOF"
             echo "bun audit found a vulnerability in the lock of: ${failed[*]}."
@@ -126,6 +152,7 @@ jobs:
           mode: report
           title: "${{ github.event.repository.name }}: bun audit found a vulnerability"
           body: ${{ steps.scan.outputs.body }}
+          severity: ${{ steps.scan.outputs.severity }}
           github-token: ${{ steps.app-token.outputs.token }}
       - name: Resolve stale failure issue
         if:
