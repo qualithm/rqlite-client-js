@@ -17,7 +17,17 @@ paths:
 ## main() Pattern
 
 - Synchronous: `function main(): void` called via `main()`
-- Asynchronous: `async function main(): Promise<void>` called via `main().catch(console.error)`
+- Asynchronous: `async function main(): Promise<void>`, called via a catch that fails the run:
+
+  ```ts
+  main().catch((error: unknown) => {
+    console.error(error)
+    process.exit(1)
+  })
+  ```
+
+- A step that catches its own error sets `process.exitCode = 1`, and "Done." is printed only when
+  every step passed
 - Server (long-running): wrap setup in `main()` — no "Done." epilogue
 
 ## Console Output

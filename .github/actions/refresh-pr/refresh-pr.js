@@ -393,17 +393,18 @@ function titleProblem(title) {
   }
   return;
 }
-var KEYWORD_REF = /\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)[:\s]+([A-Za-z0-9._/-]+#[0-9]+|#[0-9]+)/gi;
+var REF = String.raw`(?:[A-Za-z0-9._/-]+)?#[0-9]+`;
+var KEYWORD_REFS = new RegExp(String.raw`\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)[:\s]+(${REF}(?:(?:\s*,\s*(?:and\s+|&\s*)?|\s+and\s+|\s*&\s*)${REF})*)`, "gi");
+var EACH_REF = new RegExp(REF, "g");
 var CLOSING_KEYWORD = /^(close|fix|resolve)/i;
 function classifyRefs(texts) {
   const kinds = new Map;
   for (const fragment of texts) {
     for (const line of pySplitLines(fragment)) {
-      for (const match of line.matchAll(KEYWORD_REF)) {
-        const keyword = match[1];
-        const ref = match[2];
+      for (const [, keyword, list] of line.matchAll(KEYWORD_REFS)) {
         const kind = CLOSING_KEYWORD.test(keyword) ? "close" : "ref";
-        if (!kinds.has(ref) || kind === "close") {
+        const refs = [...list.matchAll(EACH_REF)].map(([ref]) => ref);
+        for (const ref of refs.filter((r) => kind === "close" || !kinds.has(r))) {
           kinds.set(ref, kind);
         }
       }
