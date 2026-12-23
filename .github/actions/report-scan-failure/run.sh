@@ -49,6 +49,17 @@ existing="$(jq -r '[.[] | select(.state == "open")][0].number // empty' <<<"$iss
 
 header="**Severity:** ${SEVERITY} · **Due:** ${due}"
 
+# A severity's rank, higher for sooner deadlines.
+severity_rank() {
+  case "$1" in
+  critical) echo 4 ;;
+  high) echo 3 ;;
+  medium) echo 2 ;;
+  low) echo 1 ;;
+  *) echo 0 ;;
+  esac
+}
+
 # Image digests a finding was flagged in, kept under this heading at the end of the body so a later
 # resolve can tell whether cloud still deploys one of them.
 DIGEST_HEADING="### Flagged digests"
@@ -125,14 +136,25 @@ report)
   for l in $LABELS; do label_args+=(-f "labels[]=$l"); done
 
   if [[ -n "$existing" ]]; then
+    current="$(jq -r --argjson n "$existing" '.[] | select(.number == $n) | .body' <<<"$issues")"
+    first="$(printf '%s\n' "$current" | head -n 1 | tr -d '\r')"
+    filed="$(sed -nE 's/^\*\*Severity:\*\* ([a-z]+) · .*/\1/p' <<<"$first")"
+    # A finding that has risen since filing takes the new severity's label and a due date from
+    # today; one that has fallen keeps the filed line, so a deadline never slips.
+    raised=false
+    if [[ -n "$filed" ]] && (($(severity_rank "$SEVERITY") > $(severity_rank "$filed"))); then
+      raised=true
+      gh issue edit "$existing" --repo "$REPO" --add-label "severity:${SEVERITY}" \
+        --remove-label "severity:${filed}" >/dev/null
+      echo "report-scan-failure: raised issue #${existing} from ${filed} to ${SEVERITY}"
+    fi
     if [[ -n "${BODY:-}" ]]; then
       # A caller that supplies a body owns the issue's contents: refresh them in place so a
       # report whose value lives in the body (a table of findings) can't go stale, and stay
       # silent when nothing changed so a recurring finding doesn't accrue a comment per run.
-      current="$(jq -r --argjson n "$existing" '.[] | select(.number == $n) | .body' <<<"$issues")"
-      # Keep the severity line the issue was filed with, so its due date never moves.
-      first="$(printf '%s\n' "$current" | head -n 1 | tr -d '\r')"
-      if [[ "$first" == "**Severity:**"* ]]; then
+      # Keep the severity line the issue was filed with, so its due date never moves, unless the
+      # finding has risen.
+      if [[ "$raised" == false && "$first" == "**Severity:**"* ]]; then
         header="$first"
       fi
       BODY="${header}
@@ -150,6 +172,11 @@ ${BODY}"
         echo "report-scan-failure: refreshed body of issue #${existing}"
       fi
     else
+      if [[ "$raised" == true ]]; then
+        rest="$(printf '%s\n' "$current" | tr -d '\r' | tail -n +2)"
+        gh issue edit "$existing" --repo "$REPO" --body "${header}
+${rest}" >/dev/null
+      fi
       gh issue comment "$existing" --repo "$REPO" --body "Still failing as of ${RUN_URL}."
       echo "report-scan-failure: bumped existing issue #${existing}"
     fi
