@@ -4,6 +4,7 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main, test, development]
   merge_group:
     types: [checks_requested]
@@ -26,6 +27,7 @@ env:
 jobs:
   changes:
     name: Detect Changes
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:

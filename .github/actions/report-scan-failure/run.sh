@@ -217,9 +217,11 @@ ${body}"
   fi
   ;;
 resolve)
-  # Only the default branch ships, so only its green run may close what its red run filed.
-  if [[ -z "${DEFAULT_BRANCH:-}" || "${REF:-}" != "refs/heads/${DEFAULT_BRANCH}" ]]; then
-    echo "report-scan-failure: ${REF:-an unknown ref} is not the default branch; leaving any open issue"
+  # Only the branch the check runs on for real may close what its red run filed: the default
+  # branch, which ships, unless the caller names the branch it scans.
+  resolve_branch="${RESOLVE_BRANCH:-${DEFAULT_BRANCH:-}}"
+  if [[ -z "$resolve_branch" || "${REF:-}" != "refs/heads/${resolve_branch}" ]]; then
+    echo "report-scan-failure: ${REF:-an unknown ref} is not ${resolve_branch:-the default branch}; leaving any open issue"
     exit 0
   fi
   if [[ -z "$existing" ]]; then
@@ -295,7 +297,7 @@ resolve)
     exit 0
   fi
   gh issue comment "$existing" --repo "$REPO" \
-    --body "Resolved automatically — the workflow passed again on the default branch with nobody holding the issue."
+    --body "Resolved automatically — the workflow passed again on ${resolve_branch} with nobody holding the issue."
   gh issue close "$existing" --repo "$REPO"
   echo "report-scan-failure: auto-closed issue #${existing}"
   ;;
