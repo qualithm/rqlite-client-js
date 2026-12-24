@@ -18,7 +18,7 @@ on:
     # `edited` re-checks a retitled PR. The refresh's own edits use
     # GITHUB_TOKEN, which starts no workflow, so this can never retrigger
     # itself.
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
   # A required check must report in the merge queue too; it skips there.
   merge_group:
     types: [checks_requested]
@@ -42,7 +42,7 @@ jobs:
     # reports a job skipped by its `if` as successful.
     if:
       github.event_name == 'pull_request' && !contains(fromJSON('["development", "test", "main"]'),
-      github.head_ref)
+      github.head_ref) && !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
