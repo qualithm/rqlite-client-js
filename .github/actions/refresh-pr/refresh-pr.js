@@ -185,9 +185,10 @@ function createGitHubClient(options) {
   const now = options.now ?? Date.now;
   const baseUrl = options.baseUrl ?? API_URL;
   let quota;
-  const send = async (method, url, body, headers = {}) => {
+  const send = async (method, url, body, headers = {}, fresh = false) => {
     const init = {
       method,
+      ...fresh ? { cache: "no-cache" } : {},
       headers: {
         accept: "application/vnd.github+json",
         authorization: `Bearer ${options.token}`,
@@ -235,11 +236,11 @@ function createGitHubClient(options) {
       const response = await send(method, url(path), body, requestOptions.headers);
       return response.status === 204 ? undefined : await response.json();
     },
-    paginate: async (path) => {
+    paginate: async (path, { fresh = false } = {}) => {
       const items = [];
       let next = url(path);
       while (next !== undefined) {
-        const response = await send("GET", next);
+        const response = await send("GET", next, undefined, {}, fresh);
         items.push(...await response.json());
         next = nextLink(response.headers.get("link"));
       }
@@ -444,6 +445,7 @@ async function repoInfo(github, slug) {
 var PROMOTION_TITLE = /^(Promote .* (?:\u2192|->) .*|Merge .* into (main|test|development))/;
 var PROMOTION_BODY = /^Promotes\s+`[^`]+`\s+(?:\u2192|->)\s+`[^`]+`/;
 var MAX_DEPTH = 12;
+var PER_PAGE = 100;
 function asRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value : undefined;
 }
@@ -457,11 +459,21 @@ function toPull(value) {
 class Harvester {
   pullForCommit = new Map;
   pullCommitsCache = new Map;
+  titles = [];
   dir;
   api;
-  constructor(dir, api) {
+  strict;
+  constructor(dir, api, strict = false) {
     this.dir = dir;
     this.api = api;
+    this.strict = strict;
+  }
+  async read(args) {
+    const result = await git(this.dir, args);
+    if (this.strict && result.exitCode !== 0) {
+      throw new DxError("error", `git ${args.join(" ")}: ${result.stderr.trim()}`);
+    }
+    return result.stdout;
   }
   async texts(range, deliveredOnly) {
     const texts = [];
@@ -472,15 +484,15 @@ class Harvester {
     return texts;
   }
   async rangeShas(range, deliveredOnly) {
-    const log = await git(this.dir, ["log", "--reverse", "--format=%H", range]);
-    const ordered = log.stdout.split(`
+    const log = await this.read(["log", "--reverse", "--format=%H", range]);
+    const ordered = log.split(`
 `).filter((sha) => sha !== "");
     if (!deliveredOnly || !range.includes("..")) {
       return ordered;
     }
     const split = range.indexOf("..");
-    const cherry = await git(this.dir, ["cherry", range.slice(0, split), range.slice(split + 2)]);
-    const lines = cherry.stdout.split(`
+    const cherry = await this.read(["cherry", range.slice(0, split), range.slice(split + 2)]);
+    const lines = cherry.split(`
 `).filter((line) => line.trim() !== "");
     if (lines.length === 0) {
       return ordered;
@@ -488,7 +500,7 @@ class Harvester {
     const delivered = new Set(lines.filter((line) => line.startsWith("+")).map((line) => line.split(/\s+/)[1]).filter((sha) => sha !== ""));
     return ordered.filter((sha) => delivered.has(sha));
   }
-  async gather(sha, texts, seen, depth) {
+  async gather(sha, texts, seen, depth, message) {
     if (seen.has(sha) || depth > MAX_DEPTH) {
       return;
     }
@@ -497,10 +509,11 @@ class Harvester {
     if (pull !== undefined && (PROMOTION_TITLE.test(pull.title) || PROMOTION_BODY.test(pull.body))) {
       const before = texts.length;
       for (const inner of await this.pullCommits(pull.number)) {
-        await this.gather(inner.sha, texts, seen, depth + 1);
+        await this.gather(inner.sha, texts, seen, depth + 1, inner.message);
       }
       if (texts.length === before) {
         for (const named of await this.pullsNamedIn(pull.title)) {
+          this.titles.push(named.title);
           if (named.body !== "") {
             texts.push(named.body);
           }
@@ -510,13 +523,14 @@ class Harvester {
       return;
     }
     if (pull !== undefined) {
+      this.titles.push(pull.title);
       if (pull.body !== "") {
         texts.push(pull.body);
       }
       await this.pushMessages(pull.number, texts);
       return;
     }
-    texts.push((await git(this.dir, ["log", "--format=%B", "-1", sha])).stdout);
+    texts.push(message ?? await this.read(["log", "--format=%B", "-1", sha]));
   }
   async pushMessages(number, texts) {
     for (const commit of await this.pullCommits(number)) {
@@ -553,8 +567,16 @@ class Harvester {
     if (cached !== undefined) {
       return cached;
     }
-    const listed = await this.api(`pulls/${String(number)}/commits`);
-    const commits = (Array.isArray(listed) ? listed : []).map((entry) => {
+    const listed = [];
+    for (let page = 1;; page += 1) {
+      const found = await this.api(`pulls/${String(number)}/commits?per_page=${String(PER_PAGE)}&page=${String(page)}`);
+      const entries = Array.isArray(found) ? found : [];
+      listed.push(...entries);
+      if (entries.length < PER_PAGE) {
+        break;
+      }
+    }
+    const commits = listed.map((entry) => {
       const commit = asRecord(entry) ?? {};
       return { sha: asString(commit.sha), message: asString(asRecord(commit.commit)?.message) };
     });

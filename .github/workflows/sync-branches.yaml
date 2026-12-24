@@ -10,7 +10,7 @@ on:
     # A base change fires edited, so the guard reruns on a retargeted PR instead of
     # leaving the head SHA's earlier pass standing. It reruns on every edit: skipping
     # title or body edits would record a pass over an earlier failure.
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
   # A missed push run leaves test/development behind main until the next
   # promotion goes DIRTY. The daily run executes on the default branch, so it
   # takes the main path below and realigns whatever a missed push left behind.
@@ -33,7 +33,7 @@ permissions:
 jobs:
   guard:
     name: Source Branch
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

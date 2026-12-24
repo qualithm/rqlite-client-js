@@ -3,7 +3,7 @@
 name: "Report or resolve scan failure"
 description: >
   Files (or bumps) a labelled issue when an automated check reports a problem, or closes it once the
-  check is healthy again on the default branch, nobody holds it (no assignee, and no board Status of
+  check is healthy again on the default branch (or the branch `resolve-branch` names), nobody holds it (no assignee, and no board Status of
   In progress, In review or Blocked) and no cloud branch still pins an image digest it flagged.
   Dedupes on the issue title, so re-runs never pile up duplicate issues, and a re-filed issue keeps
   the due date of one closed before it fell due. When `body` is supplied it is kept in sync on every
@@ -58,6 +58,12 @@ inputs:
       without this token it stays open regardless.
     required: false
     default: ""
+  resolve-branch:
+    description: >
+      mode=resolve: the branch whose green run may close the issue, for a check that runs on a
+      branch other than the default one (default: the repository's default branch).
+    required: false
+    default: ""
   run-url:
     description: "URL of the workflow run to link from the issue (mode: report)."
     required: false
@@ -83,4 +89,5 @@ runs:
         CLOUD_TOKEN: ${{ inputs.cloud-token }}
         REF: ${{ github.ref }}
         DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        RESOLVE_BRANCH: ${{ inputs.resolve-branch }}
       run: ${{ github.action_path }}/run.sh
