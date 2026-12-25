@@ -237,12 +237,28 @@ for (const [name, host] of [["refused", refusedHost], ["unresolvable", "no-such-
 for (const [name, broken] of [["before the response", "drop"], ["in the response body", "cut"]]) {
   await check("a connection lost " + name, async (expect) => {
     mode = broken;
-    // Its own node, since Deno's fetch itself resends a request over a reused connection.
     const host = await listen(createServer(node));
     const error = await failure(connect(host).execute(INSERT));
     expect(ConnectionError.isError(error) && error.reason === undefined, "is a ConnectionError");
     expect(error?.outcomeUnknown === true, "leaves the write's outcome unknown");
     expect(seen.length === 1, "never sends the write again");
+  });
+}
+
+// Deno's fetch resends any request whose pooled connection closes before an answer (qualithm/pm#7623).
+for (const [name, first] of [
+  ["a read", (client) => client.query("SELECT 1")],
+  ["a write", (client) => client.execute(INSERT)],
+]) {
+  await check("a write whose connection, left open by " + name + ", is lost", async (expect) => {
+    const client = connect(await listen(createServer(node)), { hosts: [] });
+    await first(client);
+    seen.length = 0;
+    mode = "drop";
+    const error = await failure(client.execute(INSERT));
+    expect(error?.outcomeUnknown === true, "leaves the write's outcome unknown");
+    expect(seen.length === 1, "reaches the server once, not " + seen.length + " times");
+    client.destroy();
   });
 }
 
