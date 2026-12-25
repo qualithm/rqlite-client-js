@@ -159,6 +159,12 @@ are dropped.
 Supply a custom `fetch` function to enable mTLS or other advanced transport options. The custom
 function receives the same arguments as the global `fetch` and must return a `Promise<Response>`.
 
+It must send each request at most once. The client never resends a write that may have reached a
+server, but it can't see a `fetch` that does, and a write sent twice can be applied twice. Turn off
+any retries your transport makes for a `POST`. Deno's `fetch` makes one when a pooled connection
+drops, so on Deno pass an HTTP client that keeps no idle connections, as the example below does.
+Without a custom `fetch`, the client already sends its writes that way.
+
 ```ts
 // Node.js with undici
 import { readFileSync } from "node:fs"
