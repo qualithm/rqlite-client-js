@@ -14,6 +14,7 @@
  * @returns a fetch to pass as the client's `fetch` option
  */
 export function mtlsFetch(ca: string, cert: string, key: string): typeof fetch {
-  const client = Deno.createHttpClient({ caCerts: [ca], cert, key })
+  // Deno's fetch resends a request when a pooled connection drops, which could apply a write twice.
+  const client = Deno.createHttpClient({ caCerts: [ca], cert, key, poolMaxIdlePerHost: 0 })
   return (input, init) => fetch(input, { ...init, client })
 }

@@ -200,6 +200,10 @@ export type RqliteConfig = {
    * Supply a pre-configured fetch function to enable mTLS or other advanced
    * transport options. When omitted, the global `fetch` is used.
    *
+   * It must send each request at most once: a write that it resends by itself can be applied twice.
+   * Deno's `fetch` does that on a pooled connection, so on Deno pass it an HTTP client created with
+   * `poolMaxIdlePerHost: 0`.
+   *
    * @example
    * ```ts
    * // Node.js with undici

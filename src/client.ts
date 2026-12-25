@@ -44,6 +44,7 @@ import type {
   SqlValue,
   Statement
 } from "./types.js"
+import { createWriteFetch, type WriteFetch } from "./write-fetch.js"
 
 // =============================================================================
 // Internal Types
@@ -169,6 +170,8 @@ export class RqliteClient implements RqliteClientLike {
   private readonly retryBaseDelayMs: number
   private readonly retryBudgetMs: number | undefined
   private readonly fetchFn: FetchFunction
+  /** Sends every call that isn't safe to repeat. */
+  private readonly writeFetch: WriteFetch
   private readonly clientController: AbortController
   private readonly clusterDiscovery: boolean
   private readonly logger: RqliteLogger
@@ -221,6 +224,10 @@ export class RqliteClient implements RqliteClientLike {
     this.retryBaseDelayMs = config.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY
     this.retryBudgetMs = config.retryBudgetMs
     this.fetchFn = config.fetch ?? globalThis.fetch
+    this.writeFetch =
+      config.fetch === undefined
+        ? createWriteFetch()
+        : { fetch: config.fetch, close: () => undefined }
     this.clientController = new AbortController()
     this.clusterDiscovery = config.clusterDiscovery ?? true
     this.logger = config.logger ?? NOOP_LOGGER
@@ -247,6 +254,7 @@ export class RqliteClient implements RqliteClientLike {
   destroy(): void {
     this._destroyed = true
     this.clientController.abort()
+    this.writeFetch.close()
   }
 
   /**
@@ -1284,7 +1292,8 @@ export class RqliteClient implements RqliteClientLike {
     const cleanup = linkSignals(controller, this.clientController.signal, call.signal)
 
     try {
-      const response = await this.fetchFn(url, {
+      const send = isIdempotent(call) ? this.fetchFn : this.writeFetch.fetch
+      const response = await send(url, {
         method: call.method,
         headers: this.requestHeaders(target.auth, call.body !== undefined),
         body: target.body,
