@@ -214,7 +214,8 @@ function createGitHubClient(options) {
       if (response.ok) {
         return response;
       }
-      const wait = rateLimitWait(response, now());
+      const text = await errorText(response);
+      const wait = rateLimitWait(response, now(), text);
       if (wait !== undefined && !last && wait <= MAX_RATE_LIMIT_WAIT_MS) {
         await sleep(wait);
         continue;
@@ -227,7 +228,7 @@ function createGitHubClient(options) {
         const until = new Date(now() + wait).toISOString();
         throw new DxError("rate_limited", `${method} ${url}: rate limited until ${until}`);
       }
-      throw new DxError(codeForStatus(response.status), `${method} ${url}: ${String(response.status)} ${await errorText(response)}`);
+      throw new DxError(codeForStatus(response.status), `${method} ${url}: ${String(response.status)} ${text}`);
     }
   };
   const url = (path) => path.startsWith("http") ? path : `${baseUrl}/${path.replace(/^\//, "")}`;
@@ -279,7 +280,7 @@ function createGitHubClient(options) {
 function isGraphqlRateLimit(error) {
   return error.type === "RATE_LIMITED" || error.type === "RATE_LIMIT" || error.code === "graphql_rate_limit";
 }
-function rateLimitWait(response, nowMs) {
+function rateLimitWait(response, nowMs, message = "") {
   if (response.status !== 403 && response.status !== 429) {
     return;
   }
@@ -291,7 +292,7 @@ function rateLimitWait(response, nowMs) {
     const reset = Number(response.headers.get("x-ratelimit-reset")) * 1000;
     return Math.max(reset - nowMs, 0);
   }
-  return response.status === 429 ? 60000 : undefined;
+  return response.status === 429 || /secondary rate limit/i.test(message) ? 60000 : undefined;
 }
 function graphqlResetWait(response, nowMs) {
   const reset = response.headers.get("x-ratelimit-reset");
@@ -310,11 +311,23 @@ function nextLink(header) {
   const match = /<([^>]+)>;\s*rel="next"/.exec(header);
   return match?.[1];
 }
+function restErrorText(error) {
+  if (typeof error === "string") {
+    return error;
+  }
+  const at = [error.resource, error.field].filter((part) => part !== undefined).join(".");
+  const why = error.message ?? error.code ?? "";
+  return [at, why].filter((part) => part !== "").join(": ");
+}
 async function errorText(response) {
   const text = await response.text().catch(() => "");
   try {
     const parsed = JSON.parse(text);
-    return parsed.message ?? text;
+    if (parsed.message === undefined) {
+      return text;
+    }
+    const reasons = (Array.isArray(parsed.errors) ? parsed.errors : []).map(restErrorText).filter((reason) => reason !== "");
+    return reasons.length === 0 ? parsed.message : `${parsed.message} (${reasons.join("; ")})`;
   } catch {
     return text;
   }
@@ -446,6 +459,7 @@ var PROMOTION_TITLE = /^(Promote .* (?:\u2192|->) .*|Merge .* into (main|test|de
 var PROMOTION_BODY = /^Promotes\s+`[^`]+`\s+(?:\u2192|->)\s+`[^`]+`/;
 var MAX_DEPTH = 12;
 var PER_PAGE = 100;
+var MAX_PULL_COMMITS = 250;
 function asRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value : undefined;
 }
@@ -455,9 +469,26 @@ function asString(value) {
 function toPull(value) {
   return { number: Number(value.number), title: asString(value.title), body: asString(value.body) };
 }
+function isPromotion(pull) {
+  return PROMOTION_TITLE.test(pull.title) || PROMOTION_BODY.test(pull.body);
+}
+function toCommit(sha, value) {
+  const commit = asRecord(value);
+  const author = asRecord(commit?.author);
+  return {
+    sha,
+    message: asString(commit?.message),
+    email: asString(author?.email),
+    authored: Date.parse(asString(author?.date)) / 1000
+  };
+}
+function subjectOf(message) {
+  return message.split(`
+`)[0].trim();
+}
 
 class Harvester {
-  pullForCommit = new Map;
+  pullsForCommit = new Map;
   pullCommitsCache = new Map;
   titles = [];
   dir;
@@ -500,37 +531,57 @@ class Harvester {
     const delivered = new Set(lines.filter((line) => line.startsWith("+")).map((line) => line.split(/\s+/)[1]).filter((sha) => sha !== ""));
     return ordered.filter((sha) => delivered.has(sha));
   }
-  async gather(sha, texts, seen, depth, message) {
-    if (seen.has(sha) || depth > MAX_DEPTH) {
+  async gather(sha, texts, seen, depth, listed) {
+    if (seen.has(sha)) {
+      return;
+    }
+    if (depth > MAX_DEPTH) {
+      if (this.strict) {
+        throw new DxError("error", `more than ${String(MAX_DEPTH)} promotions deep at ${sha}`);
+      }
       return;
     }
     seen.add(sha);
-    const pull = await this.pullFor(sha);
-    if (pull !== undefined && (PROMOTION_TITLE.test(pull.title) || PROMOTION_BODY.test(pull.body))) {
-      const before = texts.length;
-      for (const inner of await this.pullCommits(pull.number)) {
-        await this.gather(inner.sha, texts, seen, depth + 1, inner.message);
+    const introduced = await this.pullsFor(sha, listed);
+    for (const { pull } of introduced) {
+      if (isPromotion(pull)) {
+        await this.gatherPromotion(pull, texts, seen, depth);
+        continue;
       }
-      if (texts.length === before) {
-        for (const named of await this.pullsNamedIn(pull.title)) {
-          this.titles.push(named.title);
-          if (named.body !== "") {
-            texts.push(named.body);
-          }
-          await this.pushMessages(named.number, texts);
-        }
-      }
-      return;
-    }
-    if (pull !== undefined) {
       this.titles.push(pull.title);
       if (pull.body !== "") {
         texts.push(pull.body);
       }
       await this.pushMessages(pull.number, texts);
+    }
+    if (!introduced.some(({ own }) => own) && (this.strict || introduced.every(({ pull }) => isPromotion(pull)))) {
+      texts.push(listed?.message ?? await this.read(["log", "--format=%B", "-1", sha]));
+    }
+  }
+  async gatherPromotion(pull, texts, seen, depth) {
+    const key = `#${String(pull.number)}`;
+    if (seen.has(key)) {
       return;
     }
-    texts.push(message ?? await this.read(["log", "--format=%B", "-1", sha]));
+    seen.add(key);
+    const before = texts.length;
+    const commits = await this.pullCommits(pull.number);
+    if (this.strict && commits.length >= MAX_PULL_COMMITS) {
+      throw new DxError("error", `promotion #${String(pull.number)} has ${String(MAX_PULL_COMMITS)} commits or more, and GitHub lists no more than that: what the rest carry can't be read`);
+    }
+    for (const inner of commits) {
+      await this.gather(inner.sha, texts, seen, depth + 1, inner);
+    }
+    if (texts.length > before) {
+      return;
+    }
+    for (const named of await this.pullsNamedIn(pull.title)) {
+      this.titles.push(named.title);
+      if (named.body !== "") {
+        texts.push(named.body);
+      }
+      await this.pushMessages(named.number, texts);
+    }
   }
   async pushMessages(number, texts) {
     for (const commit of await this.pullCommits(number)) {
@@ -539,28 +590,56 @@ class Harvester {
       }
     }
   }
-  async pullFor(sha) {
-    if (this.pullForCommit.has(sha)) {
-      return this.pullForCommit.get(sha);
+  async pullsFor(sha, listed) {
+    const cached = this.pullsForCommit.get(sha);
+    if (cached !== undefined) {
+      return cached;
     }
-    const listed = await this.api(`commits/${sha}/pulls`);
-    const merged = (Array.isArray(listed) ? listed : []).map(asRecord).find((pull) => pull !== undefined && isTruthy(pull.merged_at));
-    const found = merged ?? await this.pullFromSubject(sha);
-    const pull = found === undefined ? undefined : toPull(found);
-    this.pullForCommit.set(sha, pull);
-    return pull;
+    const found = await this.findPulls(sha, listed);
+    this.pullsForCommit.set(sha, found);
+    return found;
   }
-  async pullFromSubject(sha) {
-    const subject = (await git(this.dir, ["log", "--format=%s", "-1", sha])).stdout.trim();
-    const match = /\(#(\d+)\)$/.exec(subject);
-    if (match === null) {
-      return;
+  async findPulls(sha, listed) {
+    const answer = await this.api(`commits/${sha}/pulls`);
+    const merged = (Array.isArray(answer) ? answer : []).map(asRecord).filter((pull) => pull !== undefined).filter((pull) => isTruthy(pull.merged_at));
+    const exact = merged.filter((pull) => pull.merge_commit_sha === sha);
+    if (exact.length > 0) {
+      return (this.strict ? exact : exact.slice(0, 1)).map((pull) => ({
+        pull: toPull(pull),
+        own: true
+      }));
     }
-    const pull = asRecord(await this.api(`pulls/${match[1]}`));
-    if (pull === undefined || !isTruthy(pull.merged_at) || pull.merge_commit_sha !== sha) {
-      return;
+    const commit = listed ?? await this.localCommit(sha);
+    const number = /\(#(\d+)\)$/.exec(subjectOf(commit.message))?.[1];
+    const named = number === undefined ? undefined : asRecord(await this.api(`pulls/${number}`));
+    if (named !== undefined && await this.mergedAs(named, commit)) {
+      return [{ pull: toPull(named), own: true }];
     }
-    return pull;
+    const others = merged.map((pull) => ({ pull: toPull(pull), own: false }));
+    if (!this.strict) {
+      const first = others.find(({ pull }) => isPromotion(pull)) ?? others.at(0);
+      return first === undefined ? [] : [first];
+    }
+    return named === undefined || Object.keys(named).length === 0 ? others : [
+      { pull: toPull(named), own: false },
+      ...others.filter(({ pull }) => String(pull.number) !== number)
+    ];
+  }
+  async mergedAs(pull, commit) {
+    const merged = asString(pull.merge_commit_sha);
+    if (!isTruthy(pull.merged_at) || merged === "") {
+      return false;
+    }
+    if (merged === commit.sha) {
+      return true;
+    }
+    const original = toCommit(merged, asRecord(await this.api(`commits/${merged}`))?.commit);
+    return subjectOf(original.message) === subjectOf(commit.message) && original.email === commit.email && original.authored === commit.authored;
+  }
+  async localCommit(sha) {
+    const row = (await git(this.dir, ["log", "--format=%ae%x1f%at%x1f%s", "-1", sha])).stdout.trim();
+    const [email = "", authored = "", message = ""] = row.split("\x1F");
+    return { sha, message, email, authored: Number(authored) };
   }
   async pullCommits(number) {
     const cached = this.pullCommitsCache.get(number);
@@ -577,8 +656,8 @@ class Harvester {
       }
     }
     const commits = listed.map((entry) => {
-      const commit = asRecord(entry) ?? {};
-      return { sha: asString(commit.sha), message: asString(asRecord(commit.commit)?.message) };
+      const commit = asRecord(entry);
+      return toCommit(asString(commit?.sha), commit?.commit);
     });
     this.pullCommitsCache.set(number, commits);
     return commits;
