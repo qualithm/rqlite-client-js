@@ -375,7 +375,9 @@
       "Bash(deno run -A npm:vitest run *)",
       "Bash(bun run cdn:assets)",
       "Bash(bun run test:shared)",
-      "Bash(./dx config check)"
+      "Bash(./dx config check)",
+      "Bash(bash .claude/checks/pack-check.sh)",
+      "Bash(bun run docs --treatWarningsAsErrors --validation.notDocumented false --emit none)"
     ],
     "ask": [
       "Bash(git push *--force)",
@@ -427,8 +429,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "input=$(cat); dx=\"$HOME/.local/bin/dx\"; [ -x \"$dx\" ] || exit 0; cmd=${input#*'\"command\":'}; cmd=${cmd%%'\",\"'*}; case $cmd in *\"\\$'\"*) ;; *) case $(printf '%s' \"$cmd\" | tr -ds \"\\\\\\\\\\\"'\" ' ') in *infisical*|*tofu*|*terragrunt*|*make*|*doctl*|*aws*|*trust*|*'gh issue'*|*'gh pr'*|*'gh discussion'*|*'gh -'*|*'gh release'*|*'gh workflow'*|*'ci dispatch'*|*'git tag'*|*'git push'*|*'git add'*|*'git stage'*|*'git commit'*|*'git -'*|*'cd '*) ;; *) exit 0 ;; esac ;; esac; printf '%s' \"$input\" | \"$dx\" guard || true; exit 0",
-            "timeout": 10
+            "command": "input=$(cat); dx=\"$HOME/.local/bin/dx\"; [ -e \"$dx\" ] || [ -L \"$dx\" ] || exit 0; cmd=$(printf '%s' \"$input\" | LC_ALL=C sed -e 's/^.*\"command\"://' -e 's/\",\".*$//') || cmd=$input; case $cmd in *\"\\$'\"*) ;; *) case $(printf '%s' \"$cmd\" | tr -ds \"\\\\\\\\\\\"'\" ' ') in *infisical*|*tofu*|*terragrunt*|*make*|*doctl*|*aws*|*trust*|*'gh issue'*|*'gh pr'*|*'gh discussion'*|*'gh -'*|*'gh release'*|*'gh workflow'*|*'ci dispatch'*|*'git tag'*|*'git push'*|*'git add'*|*'git stage'*|*'git commit'*|*'git -'*|*'cd '*) ;; *) exit 0 ;; esac ;; esac; printf '%s' \"$input\" | if [ ! -s \"$dx\" ]; then false; elif command -v perl >/dev/null; then perl -e 'alarm shift; exec @ARGV; exit 127' 25 \"$dx\" guard; else \"$dx\" guard; fi || { echo \"dx guard could not check this command, so it is refused. Try it once more: a busy Mac can time the guard out. If it keeps failing, dx itself is broken, and no agent can push its fix: ask the owner to follow \\\"When the guard itself fails\\\" in dx's README, in their own terminal. Do not get past it another way.\" >&2; exit 2; }; exit 0",
+            "timeout": 30,
+            "onFailure": "block"
           }
         ]
       },
@@ -437,8 +440,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "input=$(cat); dx=\"$HOME/.local/bin/dx\"; [ -x \"$dx\" ] || exit 0; file=${input#*'\"file_path\":\"'}; file=${file%%'\"'*}; [ -f \"$file\" ] && grep -qE 'by `?dx[ /]|dx:repo-begin' \"$file\" || exit 0; printf '%s' \"$input\" | \"$dx\" guard || true; exit 0",
-            "timeout": 10
+            "command": "input=$(cat); dx=\"$HOME/.local/bin/dx\"; [ -e \"$dx\" ] || [ -L \"$dx\" ] || exit 0; file=$(printf '%s' \"$input\" | LC_ALL=C sed -n 's/^.*\"file_path\":\"\\([^\"]*\\)\".*$/\\1/p'); [ -f \"$file\" ] && grep -qE 'by `?dx[ /]|dx:repo-begin' \"$file\" || exit 0; printf '%s' \"$input\" | if [ ! -s \"$dx\" ]; then false; elif command -v perl >/dev/null; then perl -e 'alarm shift; exec @ARGV; exit 127' 25 \"$dx\" guard; else \"$dx\" guard; fi || { echo \"dx guard could not check this edit, so it is refused. Try it once more: a busy Mac can time the guard out. If it keeps failing, dx itself is broken, and no agent can push its fix: ask the owner to follow \\\"When the guard itself fails\\\" in dx's README, in their own terminal. Do not get past it another way.\" >&2; exit 2; }; exit 0",
+            "timeout": 30,
+            "onFailure": "block"
           }
         ]
       }

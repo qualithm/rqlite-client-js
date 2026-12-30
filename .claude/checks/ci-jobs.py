@@ -21,12 +21,18 @@ summary runs as in CI, and $GITHUB_WORKSPACE is the checkout. As in Actions, a
 failed step skips the rest of its job; every selected job runs, and the exit
 status is 1 when any failed. A step marked `continue-on-error: true` never fails
 the run, since CI ignores its failure; --skip-ci-only skips it.
+
+A workflow that sets RUST_VERSION runs its cargo commands on that toolchain, as
+CI does, whatever this machine's default is. `dx brew pinned` installs it. When
+rustup doesn't have it, the run says so and uses the default toolchain.
 """
 
 import argparse
+import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -34,15 +40,11 @@ import tempfile
 try:
     import yaml
 except ImportError:
-    # Stock macOS python3 has no PyYAML. Rerun under uv, which supplies it.
-    if os.environ.get("CI_JOBS_UV") is None and shutil.which("uv") is not None:
-        os.environ["CI_JOBS_UV"] = "1"
-        sys.exit(
-            subprocess.run(
-                ["uv", "run", "--no-project", "--with", "pyyaml==6.0.3", "python3", *sys.argv]
-            ).returncode
-        )
-    sys.exit("ci-jobs: needs PyYAML; install uv (https://docs.astral.sh/uv/) or run `pip install pyyaml`")
+    yaml = None
+
+# uv points the steps' own `uv run` at its throwaway environment.
+if os.environ.get("CI_JOBS_UV") is not None:
+    os.environ.pop("VIRTUAL_ENV", None)
 
 # macOS blocks a headless process from ~/Documents without a prompt, so
 # arduino-cli's default sketchbook there hangs it. Keep it in its data folder.
@@ -55,6 +57,49 @@ WORKFLOW = ".github/workflows/ci.yaml"
 SELF = ".claude/checks/ci-jobs.py"
 CHART = re.compile(r"\bhelm/([A-Za-z0-9._-]+)")
 CHART_PATH = re.compile(r"^helm/([^/]+)/")
+
+
+def load_workflow():
+    """The parsed workflow. Stock macOS python3 has no PyYAML: Bun reads YAML without a download,
+    and uv, which fetches PyYAML, is the last resort."""
+    if yaml is not None:
+        with open(WORKFLOW, encoding="utf-8") as file:
+            return yaml.safe_load(file) or {}
+    if shutil.which("bun") is not None:
+        script = "process.stdout.write(JSON.stringify(Bun.YAML.parse(await Bun.stdin.text())))"
+        with open(WORKFLOW, encoding="utf-8") as file:
+            parsed = subprocess.run(
+                ["bun", "-e", script],
+                stdin=file,
+                capture_output=True,
+                text=True,
+                cwd=tempfile.gettempdir(),  # away from the repo's own bunfig.toml
+            )
+        if parsed.returncode == 0:
+            return json.loads(parsed.stdout) or {}
+    if os.environ.get("CI_JOBS_UV") is None and shutil.which("uv") is not None:
+        os.environ["CI_JOBS_UV"] = "1"
+        sys.exit(
+            subprocess.run(
+                ["uv", "run", "--no-project", "--with", "pyyaml==6.0.3", "python3", *sys.argv]
+            ).returncode
+        )
+    sys.exit("ci-jobs: can't read YAML; install Bun (https://bun.sh) or PyYAML")
+
+
+def sockets_blocked():
+    """Whether this process may not open a Unix socket, as in Claude Code's command sandbox."""
+    folder = tempfile.mkdtemp(prefix="ci-jobs-")
+    try:
+        with socket.socket(socket.AF_UNIX) as probe:
+            probe.bind(os.path.join(folder, "s"))
+        return False
+    except PermissionError:
+        return True
+    except (AttributeError, OSError):
+        return False
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def git(*args):
@@ -145,6 +190,23 @@ def change_gate(condition: object, succeeded: set[str]) -> bool:
     return re.fullmatch(r"[\s()&|]*", rest) is not None
 
 
+def rustup_has(version):
+    """Whether rustup has this exact Rust, warning when it doesn't."""
+    listed = None
+    if shutil.which("rustup") is not None:
+        listed = subprocess.run(["rustup", "toolchain", "list"], capture_output=True, text=True)
+    names = listed.stdout.splitlines() if listed is not None else []
+    if any(re.match(re.escape(version) + r"(-|\s|$)", name) for name in names):
+        return True
+    print(
+        f"ci-jobs: warning: CI runs Rust {version}, which rustup doesn't have, so this uses the"
+        " default toolchain and may not match CI. Install it with `dx brew pinned`, or"
+        f" `rustup toolchain install {version}` when this repo is behind the templates.",
+        file=sys.stderr,
+    )
+    return False
+
+
 def main():
     parser = argparse.ArgumentParser(description="run ci.yaml jobs locally")
     parser.add_argument("jobs", nargs="+", metavar="JOB")
@@ -157,8 +219,7 @@ def main():
     )
     args = parser.parse_args()
 
-    with open(WORKFLOW, encoding="utf-8") as file:
-        workflow = yaml.safe_load(file) or {}
+    workflow = load_workflow()
     jobs = workflow.get("jobs") or {}
     charts = None if args.all else changed_charts(args.base)
     if charts is not None and not charts:
@@ -166,6 +227,7 @@ def main():
 
     failed = []
     workspace = os.getcwd()
+    has_rust = {}
     runner_temp = tempfile.mkdtemp(prefix="ci-jobs-")
     for name in args.jobs:
         if name not in jobs:
@@ -220,6 +282,13 @@ def main():
             command = scoped(run, charts)
             if command is None:
                 continue
+            if re.search(r"(^|[\s;&|(])dotnet\s", command) and sockets_blocked():
+                # .NET's build and test processes talk over Unix sockets, and
+                # wait minutes for one that never opens.
+                sys.exit(
+                    f"ci-jobs: {label}: dotnet needs Unix sockets, which this sandbox blocks,"
+                    " so nothing was checked; the change isn't at fault"
+                )
             print(f"==> {label}", flush=True)
             exported = read_env_file(github_env)
             paths = read_lines(github_path)
@@ -231,6 +300,13 @@ def main():
                 **exported,
                 **env,
             }
+            rust = base.get("RUST_VERSION")
+            if rust:
+                if rust not in has_rust:
+                    has_rust[rust] = rustup_has(rust)
+                if has_rust[rust]:
+                    # rustup's own override, ahead of the machine's default toolchain.
+                    base["RUSTUP_TOOLCHAIN"] = rust
             if paths:
                 base["PATH"] = os.pathsep.join([*reversed(paths), base.get("PATH", "")])
             result = subprocess.run(
