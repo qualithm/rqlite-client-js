@@ -22,7 +22,8 @@ what it flags; this file covers what it can't.
 
 A behavior change carries tests that cover its new lines (`dx coverage patch` checks them after the
 coverage step). Update types, env vars, error messages and JSDoc that mention a changed shape in the
-same change, and drop a dependency nothing imports any more.
+same change, and drop a dependency nothing imports any more. Update the README and docs text the
+change makes wrong.
 
 ## Comments
 
