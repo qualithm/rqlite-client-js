@@ -46,4 +46,4 @@ Each `examples/` directory has a `README.md` with:
 3. `## Prerequisites` (if external services required)
 4. `## Environment Variables` table (if any)
 5. `## Running Examples` with `bun run` commands
-6. `## Example Files` table: `| File | Description |`
+6. `## Example Files` table: `| Example | Description |`
