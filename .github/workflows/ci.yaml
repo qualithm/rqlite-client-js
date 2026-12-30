@@ -23,6 +23,7 @@ permissions:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  DENO_VERSION: "2.9.9"
 
 jobs:
   changes:
@@ -35,7 +36,6 @@ jobs:
       coverage-run: ${{ steps.reuse.outputs.coverage-run }}
       code: ${{ steps.f.outputs.code == 'true' || steps.f.outputs.ci == 'true' }}
       is-main: ${{ steps.tier.outputs.is-main }}
-      node-20: ${{ steps.node-floor.outputs.supported }}
       integration: ${{ steps.integration.outputs.present }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -64,12 +64,6 @@ jobs:
           else
             echo "is-main=false" >> "$GITHUB_OUTPUT"
           fi
-      # The Node.js 20 leg runs only while engines.node admits it. With no
-      # engines.node, it runs.
-      - id: node-floor
-        run: |
-          floor=$(jq -r '[.engines.node // "" | split("||")[] | capture("(?<major>[0-9]+)").major | tonumber] | min // 0' package.json)
-          echo "supported=$([[ "$floor" -le 20 ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
       # A repo opts into the Integration Tests job by defining
       # test:integration:ci.
       - id: integration
@@ -89,8 +83,8 @@ jobs:
       # still uploads coverage, from the report a passing run recorded for the
       # tree; with none, it runs in full. When a passing run tested this tree,
       # the build, lint, format, typecheck and unit-test jobs skip. The main-only
-      # jobs (the oldest Bun and Node.js, Deno, and what else is-main gates) and
-      # the integration tests still run.
+      # jobs (the oldest Bun, the newest Node.js, Deno, and what else is-main
+      # gates) and the integration tests still run.
       # Any failed lookup means no reuse.
       - id: reuse
         if:
@@ -297,9 +291,9 @@ jobs:
             > "$RUNNER_TEMP/bun-only.cjs"
           NODE_OPTIONS="--require=$RUNNER_TEMP/bun-only.cjs" bun --bun run test:unit
 
-  # The oldest supported Bun and Node.js run on PRs into main only. Each is a job
-  # of its own that runs on a reused tree too: the run that tree matched tested
-  # only the current versions.
+  # The oldest supported Bun and the newest Node.js LTS line run on PRs into main
+  # only. Each is a job of its own that runs on a reused tree too: the run that
+  # tree matched tested neither.
   test-bun-floor:
     name: Test (Bun ${{ matrix.bun-version }})
     needs: changes
@@ -321,17 +315,23 @@ jobs:
             > "$RUNNER_TEMP/bun-only.cjs"
           NODE_OPTIONS="--require=$RUNNER_TEMP/bun-only.cjs" bun --bun run test:unit
 
+  # The two oldest Node.js LTS lines that still get fixes. A line leaves in the
+  # first release after its end of life, and engines.node moves with it.
   test-node:
-    name: Test (Node.js 22)
+    name: Test (Node.js ${{ matrix.node-version }})
     needs: changes
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.reuse != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ["22", "24"]
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
-          node-version: "22"
+          node-version: ${{ matrix.node-version }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.5.0"
@@ -339,19 +339,21 @@ jobs:
       - run: npx vitest run src/__tests__/unit
       - run: node --version
 
-  test-node-floor:
-    name: Test (Node.js 20)
+  test-node-latest:
+    name: Test (Node.js ${{ matrix.node-version }})
     needs: changes
-    if: >-
-      needs.changes.outputs.code == 'true' && needs.changes.outputs.is-main == 'true' &&
-      needs.changes.outputs.node-20 == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.is-main == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ["26"]
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
-          node-version: "20"
+          node-version: ${{ matrix.node-version }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.5.0"
@@ -369,7 +371,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: denoland/setup-deno@667a34cdef165d8d2b2e98dde39547c9daac7282 # v2.0.4
         with:
-          deno-version: v2.x
+          deno-version: ${{ env.DENO_VERSION }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.5.0"
@@ -396,7 +398,7 @@ jobs:
           node-version: "22"
       - uses: denoland/setup-deno@667a34cdef165d8d2b2e98dde39547c9daac7282 # v2.0.4
         with:
-          deno-version: v2.x
+          deno-version: ${{ env.DENO_VERSION }}
       - run: bun install --frozen-lockfile
       - run: bun run build
       - run: bun run validate:runtime
@@ -496,14 +498,20 @@ jobs:
           bun-version: "1.5.0"
       - run: bun install --frozen-lockfile
       - run: bun run test:coverage:unit
-      - name: Enforce coverage threshold (>=80%)
+      # vitest enforces the floor in vitest.config.ts, failing the run above.
+      # This only holds the repo to having one (qualithm/pm#6263).
+      - name: Require a line coverage floor of at least 80%
         run: |
-          awk '/^LF:/ {lf+=substr($0,4)} /^LH:/ {lh+=substr($0,4)} END {
-            if (lf == 0) { print "No LF records in lcov.info"; exit 1 }
-            pct = (lh / lf) * 100
-            printf "Line coverage: %.2f%% (%d/%d)\n", pct, lh, lf
-            if (pct + 0 < 80) { print "Coverage below 80% threshold"; exit 1 }
-          }' coverage/lcov.info
+          grep -q '^LF:' coverage/lcov.info || { echo "No LF records in lcov.info"; exit 1; }
+          bun -e '
+            const { default: config } = await import(process.cwd() + "/vitest.config.ts")
+            const floor = config.test?.coverage?.thresholds?.lines
+            if (!(floor >= 80)) {
+              console.error("vitest.config.ts sets no coverage.thresholds.lines of 80 or more")
+              process.exit(1)
+            }
+            console.log("Line coverage floor: " + floor + "%")
+          '
       # A reused push to main uploads this report instead of re-running the
       # tests, so record it under the tree it covers (qualithm/pm#3012).
       - name: Record the coverage report
@@ -703,7 +711,7 @@ jobs:
         test-bun,
         test-bun-floor,
         test-node,
-        test-node-floor,
+        test-node-latest,
         test-deno,
         validate-runtime,
         coverage,

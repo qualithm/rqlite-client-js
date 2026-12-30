@@ -120,9 +120,5 @@
   "patchedDependencies": {
     "typedoc@0.28.19": "patches/typedoc@0.28.19.patch"
   },
-  "trustedDependencies": [
-    "@bufbuild/buf",
-    "esbuild",
-    "workerd"
-  ]
+  "trustedDependencies": []
 }
